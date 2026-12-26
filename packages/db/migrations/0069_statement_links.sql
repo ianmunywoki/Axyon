@@ -195,7 +195,7 @@ begin
   if is_schema_admin() then
     return new;
   end if;
-  if app_user_id() is not null and not (app_can('banking', 'edit') and app_can('statements', 'view')) then
+  if app_user_id() is not null and (not (app_can('banking', 'edit') and app_can('statements', 'view')) or exists (select 1 from users u where u.id = app_user_id() and u.is_agent)) then
     raise exception 'Your role does not allow matching statement lines' using errcode = '42501';
   end if;
   select * into h from statement_matches where id = new.match_id and company_id = new.company_id;
@@ -305,6 +305,13 @@ begin
     raise exception 'Axyon: a matched payment names the line that shows it' using errcode = 'P0036';
   end if;
   if h.door = 'arrived' then
+    -- Money from before the opening balances is in them already (asked as the match is made: balances can be brought in later).
+    if h.made_at = now() and exists (
+         select 1 from statement_match_lines l join statement_lines s on s.id = l.statement_line_id and s.company_id = l.company_id
+           join import_batches b on b.company_id = s.company_id and b.kind = 'opening_balances' and b.journal_entry_id is not null and b.reversed_at is null and s.line_date < b.opening_date
+          where l.match_id = h.id) then
+      raise exception 'Axyon: the opening balances hold that money already' using errcode = 'P0036';
+    end if;
     if n_lines <> 1 or n_moves <> 1 or not exists (
          select 1 from statement_match_moves m join arrivals a on a.id = m.arrival_id and a.company_id = m.company_id
            join statement_match_lines l on l.match_id = m.match_id join statement_lines s on s.id = l.statement_line_id and s.company_id = l.company_id

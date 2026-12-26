@@ -46,7 +46,7 @@ describe('somebody who sees payments and no statement', () => {
     expect(parked.done.status, JSON.stringify(parked.done.body)).toBe(201);
     expect([await state(b.id), await explained(b.line)]).toEqual(['parked', true]);
     // Typed by hand while its line waited: the two are one payment, and the line is answered by the typed one.
-    const typed = await co.c.post(`${co.base}/invoices/${inv.id}/receipts`, { date: D, channel: 'bank', amount: 13_300, reference: 'PRIVATE13300', requestKey: randomUUID() });
+    const typed = await co.c.post(`${co.base}/invoices/${inv.id}/receipts`, { date: D, channel: 'bank', amount: 13_300, reference: 'PRIVATE13300', anotherPayment: true, requestKey: randomUUID() });
     expect(typed.status, JSON.stringify(typed.body)).toBe(201);
     expect((await confirm(money.c, co.base, c.id, { outcome: 'park' })).plan.body.error.code).toBe('MAY_BE_RECORDED');
     expect(await explained(c.line)).toBe(false);

@@ -50,9 +50,12 @@ async function before() {
 describe('upgrading to matching', () => {
   it('keeps every line, payment, entry and grant as it was, and starts with nothing matched', async () => {
     const { pg, deps, o, bank, inv } = await before();
+    // Today's API records it; the older database is lent the two things 0068 brings that it asks for.
+    await pg.exec(`alter table arrivals add column another_payment boolean not null default false; create function statement_payment_like(uuid, date, bigint, uuid) returns uuid language sql as 'select null::uuid'`);
     // Typed by hand before the upgrade, and on the statement too; and money nobody typed.
     const paid = await o.c.post(`${o.base}/invoices/${inv.id}/receipts`, { date: '2026-12-04', channel: 'bank', amount: 40_000, reference: 'HADTYPED1', requestKey: randomUUID() });
     expect(paid.status, JSON.stringify(paid.body)).toBe(201);
+    await pg.exec(`drop function statement_payment_like(uuid, date, bigint, uuid); alter table arrivals drop column another_payment`);
     const ask = (sql: string, params: unknown[]) => pg.query(sql, params);
     const seen = await putLine(ask, o.companyId, bank, 40_000, '2026-12-05');
     const fresh = await putLine(ask, o.companyId, bank, 7_700, '2026-12-05');
@@ -60,7 +63,7 @@ describe('upgrading to matching', () => {
     const kept = async () => {
       const of = async (sql: string) => (await pg.query(sql)).rows;
       return {
-        lines: await of(`select * from statement_lines order by id`), imports: await of(`select * from statement_imports order by id`), arrivals: await of(`select * from arrivals order by id`),
+        lines: await of(`select * from statement_lines order by id`), imports: await of(`select * from statement_imports order by id`), arrivals: await of(`select to_jsonb(a) - 'another_payment' as a from arrivals a order by id`),
         refs: await of(`select * from arrival_refs order by id`), evidence: await of(`select id, arrival_id, kind, rank, attempt_id, event_id, added_by, added_at from arrival_evidence order by id`),
         entries: await of(`select * from journal_entries order by id`), journal: await of(`select * from journal_lines order by entry_id, line_no`), grants: await of(`select * from role_permissions order by role_id, module, action`),
         audit: await of(`select * from audit_log order by id`),
@@ -74,6 +77,8 @@ describe('upgrading to matching', () => {
       and relname in ('statement_matches', 'statement_match_lines', 'statement_match_moves', 'statement_passes', 'statement_lines', 'statement_imports', 'arrivals', 'arrival_evidence', 'journal_lines')`);
     expect(loose).toEqual([]);
 
+    // Today's code looks with the part after this one in place too (0069).
+    await run(pg, () => true);
     // The next look: the accounts that hold statements are due, and only what the books don't hold waits.
     expect((await lookOverAll(deps)).changed).toBe(1);
     const state = async (l: { line: string }) => (await pg.query<{ s: string }>(`select state as s from statement_lines where id = $1`, [l.line])).rows[0]!.s;

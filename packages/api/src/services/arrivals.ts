@@ -73,6 +73,8 @@ export interface NewArrival {
   requestKey?: string | null;
   refs: { scope: string; reference: string; kind: RefKind }[];
   evidence: { kind: 'typed' | 'provider'; attemptId?: string };
+  /** Whoever types it was shown a payment from a statement for the same money, and says that this is another. */
+  anotherPayment?: boolean;
 }
 
 /**
@@ -85,9 +87,9 @@ export async function createArrival(sql: Sql, deps: Deps, a: NewArrival): Promis
   const id = deps.newId();
   const now = deps.now().toISOString();
   await sql.query(
-    `insert into arrivals (id, company_id, money_account_id, amount_minor, arrived_on, state, origin, client_id, prepared_by, confirmed_by, confirmed_at, request_key, created_at, updated_at)
-     values ($1::uuid, $2::uuid, $3::uuid, $4::bigint, $5::date, 'confirmed', $6, $7::uuid, $8::uuid, $8::uuid, $9::timestamptz, $10::uuid, $9::timestamptz, $9::timestamptz)`,
-    [id, a.companyId, a.moneyAccountId, a.amount, a.arrivedOn, a.origin, a.clientId, a.person, now, a.requestKey ?? null],
+    `insert into arrivals (id, company_id, money_account_id, amount_minor, arrived_on, state, origin, client_id, prepared_by, confirmed_by, confirmed_at, request_key, created_at, updated_at, another_payment)
+     values ($1::uuid, $2::uuid, $3::uuid, $4::bigint, $5::date, 'confirmed', $6, $7::uuid, $8::uuid, $8::uuid, $9::timestamptz, $10::uuid, $9::timestamptz, $9::timestamptz, $11::boolean)`,
+    [id, a.companyId, a.moneyAccountId, a.amount, a.arrivedOn, a.origin, a.clientId, a.person, now, a.requestKey ?? null, a.anotherPayment === true],
   );
   const seen = new Set<string>();
   for (const r of a.refs) {

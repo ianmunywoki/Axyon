@@ -31,9 +31,9 @@ export const REGISTER: Record<string, string> = {
   'axyon_app arrival_evidence':
     'INSERT arrival_evidence_guard [banking:edit, oneself, payments:create, statements:view] · UPDATE (withdrawn_at) arrival_evidence_guard [banking:edit, oneself, payments:create, statements:view] · ROWS HELD #b74d9683',
   'axyon_app arrival_refs':
-    'INSERT arrival_refs_guard [banking:edit, oneself, payments:create, payments:edit, statements:view] · UPDATE (released_at released_by) arrival_refs_guard [banking:edit, oneself, payments:create, payments:edit, statements:view] · ROWS HELD #ecad0b01',
+    'INSERT arrival_refs_guard [banking:edit, oneself, payments:create, payments:edit, statements:view] · UPDATE (released_at released_by) arrival_refs_guard [banking:edit, oneself, payments:create, payments:edit, statements:view] · ROWS HELD #3a5bdb4e',
   'axyon_app arrivals':
-    'INSERT arrivals_decided [oneself] + arrivals_guard [banking:edit, oneself, owner, payments:approve, payments:create, payments:edit, statements:view] · UPDATE (amount_minor state client_id confirmed_by confirmed_at approved_by set_aside_reason duplicate_of reversed_by reversed_at updated_at clash_arrival_id confirm_key confirm_digest set_aside_by set_aside_at) arrivals_by [banking:edit, oneself, payments:approve, payments:create, payments:edit] + arrivals_decided [oneself] + arrivals_guard [banking:edit, oneself, owner, payments:approve, payments:create, payments:edit, statements:view] + arrivals_moved_by_decision [oneself] · ROWS HELD #5cfb99a2',
+    'INSERT arrivals_decided [oneself] + arrivals_guard [banking:edit, oneself, owner, payments:approve, payments:create, payments:edit, statements:view] · UPDATE (amount_minor state client_id confirmed_by confirmed_at approved_by set_aside_reason duplicate_of reversed_by reversed_at updated_at clash_arrival_id confirm_key confirm_digest set_aside_by set_aside_at another_payment) arrivals_by [banking:edit, oneself, payments:approve, payments:create, payments:edit] + arrivals_confirmed_whole [oneself, payments:approve, payments:create, payments:view, statements:view] + arrivals_decided [oneself] + arrivals_guard [banking:edit, oneself, owner, payments:approve, payments:create, payments:edit, statements:view] + arrivals_moved_by_decision [oneself] · ROWS HELD #590d5d07',
   'axyon_app asset_categories':
     'INSERT asset_categories_add [assets:edit, oneself] · UPDATE (name method life_months rate_bp asset_account accum_account expense_account tax_class archived_at updated_at) asset_categories_change [assets:edit] · ROWS HELD #66f0ddbc',
   'axyon_app asset_custody':
@@ -181,19 +181,19 @@ export const REGISTER: Record<string, string> = {
   'axyon_app payment_attempts':
     'INSERT payment_attempts_figures [oneself, payments:create] + payment_attempts_guard [banking:edit, oneself, payments:create] + payment_attempts_moves [oneself, payments:create] · UPDATE (status checkout_id provider_reference detail receipt_id queries last_query_at updated_at) payment_attempts_figures [oneself, payments:create] + payment_attempts_guard [banking:edit, oneself, payments:create] + payment_attempts_moves [oneself, payments:create] · ROWS HELD #c413a9fa',
   'axyon_app payment_disputes':
-    'INSERT payment_disputes_guard [oneself] + company_isolation [banking:approve, banking:view, oneself, payments:approve, payments:create, payments:edit, payments:view, payouts:create] · UPDATE (reference arrival_id amount_minor currency status resolution due_at resolved_at checked_at) payment_disputes_guard [oneself] + company_isolation [banking:approve, banking:view, oneself, payments:approve, payments:create, payments:edit, payments:view, payouts:create] · ROWS HELD #2f6c204f',
+    'INSERT payment_disputes_guard [oneself] + company_isolation [banking:approve, banking:view, oneself, payments:create, payments:edit, payments:view, payouts:create] · UPDATE (reference arrival_id amount_minor currency status resolution due_at resolved_at checked_at) payment_disputes_guard [oneself] + company_isolation [banking:approve, banking:view, oneself, payments:create, payments:edit, payments:view, payouts:create] · ROWS HELD #f07d8871',
   'axyon_app payment_events':
     'INSERT payment_events_guard [oneself] · UPDATE (processed_at outcome) payment_events_guard [oneself] · ROWS HELD #986339a0',
   'axyon_app payment_settings':
     'INSERT payment_settings_owner [oneself, owner] · UPDATE payment_settings_owner [oneself, owner] · DELETE payment_settings_owner [oneself, owner] · ROWS HELD #2c846cbc',
   'axyon_app payout_decisions':
-    'INSERT payout_decisions_guard [banking:approve, oneself, owner] + company_isolation [banking:approve, banking:view, oneself, payments:approve, payments:create, payments:edit, payments:view, payouts:create] · ROWS HELD #7efeb8f0',
+    'INSERT payout_decisions_guard [banking:approve, oneself, owner] + company_isolation [banking:approve, banking:view, oneself, payments:create, payments:edit, payments:view, payouts:create] · ROWS HELD #b27f4a91',
   'axyon_app payroll_payments':
     'INSERT payroll_payments_add [payroll:approve] · ROWS HELD #3ed888dc',
   'axyon_app payroll_settings':
     'INSERT payroll_settings_add [oneself, owner] · UPDATE payroll_settings_change [oneself, owner] · ROWS HELD #95ee398b',
   'axyon_app paystack_figures':
-    'INSERT paystack_figures_guard [oneself] + company_isolation [banking:approve, banking:view, oneself, payments:approve, payments:create, payments:edit, payments:view, payouts:create] · ROWS HELD #d5f62bcf',
+    'INSERT paystack_figures_guard [oneself] + company_isolation [banking:approve, banking:view, oneself, payments:create, payments:edit, payments:view, payouts:create] · ROWS HELD #eb548995',
   'axyon_app period_locks':
     'INSERT period_locks_guard [oneself, owner, reports:approve] · UPDATE period_locks_guard [oneself, owner, reports:approve] · ROWS HELD #2c235395',
   'axyon_app petty_cash_boxes':
@@ -209,7 +209,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app projects':
     'INSERT project_create [projects:create] · UPDATE (name client_id division owner_id start_date end_date status budget_minor billing_type rate_minor person_rates description updated_at) project_edit [projects:edit] · ROWS HELD #05d172eb',
   'axyon_app provider_settlements':
-    'INSERT provider_settlements_guard [banking:approve, oneself, owner, payouts:create] + company_isolation [banking:approve, banking:view, oneself, payments:approve, payments:create, payments:edit, payments:view, payouts:create] · UPDATE (provider_status state held_reason settled_on entry_date gross_minor fees_minor deductions_minor net_minor payout_account_id journal_entry_id same_as compared_with differs decided_by decided_at decision_note sole_signer checked_at) provider_settlements_guard [banking:approve, oneself, owner, payouts:create] + company_isolation [banking:approve, banking:view, oneself, payments:approve, payments:create, payments:edit, payments:view, payouts:create] · ROWS HELD #f7441dc4',
+    'INSERT provider_settlements_guard [banking:approve, oneself, owner, payouts:create] + company_isolation [banking:approve, banking:view, oneself, payments:create, payments:edit, payments:view, payouts:create] · UPDATE (provider_status state held_reason settled_on entry_date gross_minor fees_minor deductions_minor net_minor payout_account_id journal_entry_id same_as compared_with differs decided_by decided_at decision_note sole_signer checked_at) provider_settlements_guard [banking:approve, oneself, owner, payouts:create] + company_isolation [banking:approve, banking:view, oneself, payments:create, payments:edit, payments:view, payouts:create] · ROWS HELD #7163a6e2',
   'axyon_app purchase_orders':
     'INSERT purchase_orders_guard [bills:create, inventory:create, oneself, owner, purchasing:approve, purchasing:create] · UPDATE (supplier_id location_id status order_date expected_on lines net_minor vat_minor gross_minor notes updated_at approved_by approved_at sent_at cancelled_by cancelled_at cancel_reason) purchase_orders_by [bills:create, inventory:create, oneself, purchasing:approve, purchasing:create] + purchase_orders_guard [bills:create, inventory:create, oneself, owner, purchasing:approve, purchasing:create] · ROWS HELD #8935efc3',
   'axyon_app quotes':
@@ -229,9 +229,9 @@ export const REGISTER: Record<string, string> = {
   'axyon_app service_reports':
     'INSERT service_reports_guard [desk:approve, desk:view, oneself] + company_isolation [desk:approve, desk:view] · ROWS HELD #2ec45c1f',
   'axyon_app settlement_charges':
-    'INSERT settlement_charges_guard [banking:approve, oneself] + company_isolation [banking:approve, banking:view, oneself, payments:approve, payments:create, payments:edit, payments:view, payouts:create] · ROWS HELD #e040916a',
+    'INSERT settlement_charges_guard [banking:approve, oneself] + company_isolation [banking:approve, banking:view, oneself, payments:create, payments:edit, payments:view, payouts:create] · ROWS HELD #bb874456',
   'axyon_app settlement_syncs':
-    'INSERT settlement_syncs_guard [oneself] + company_isolation [banking:approve, banking:view, oneself, payments:approve, payments:create, payments:edit, payments:view, payouts:create] · UPDATE (asked_at answered_at) settlement_syncs_guard [oneself] + company_isolation [banking:approve, banking:view, oneself, payments:approve, payments:create, payments:edit, payments:view, payouts:create] · ROWS HELD #8cf47ed8',
+    'INSERT settlement_syncs_guard [oneself] + company_isolation [banking:approve, banking:view, oneself, payments:create, payments:edit, payments:view, payouts:create] · UPDATE (asked_at answered_at) settlement_syncs_guard [oneself] + company_isolation [banking:approve, banking:view, oneself, payments:create, payments:edit, payments:view, payouts:create] · ROWS HELD #e651174b',
   'axyon_app statement_import_rows':
     'INSERT statement_import_rows_guard [oneself] · ROWS HELD #e507aec2',
   'axyon_app statement_imports':
@@ -241,13 +241,13 @@ export const REGISTER: Record<string, string> = {
   'axyon_app statement_lines':
     'INSERT statement_lines_added [oneself] · UPDATE (state) statement_lines_by [banking:edit, oneself] · ROWS HELD #af119c6a',
   'axyon_app statement_match_lines':
-    'INSERT statement_match_lines_guard [banking:edit, oneself, statements:view] · UPDATE (live ended_at) statement_match_lines_guard [banking:edit, oneself, statements:view] · ROWS HELD #163152da',
+    'INSERT statement_match_lines_follow [oneself] + statement_match_lines_guard [banking:edit, oneself, statements:view] · UPDATE (live ended_at) statement_match_lines_guard [banking:edit, oneself, statements:view] + statement_match_lines_over [oneself] · ROWS HELD #e5934a03',
   'axyon_app statement_match_moves':
-    'INSERT statement_match_moves_guard [banking:edit, oneself, statements:view] · UPDATE (live cleared ended_at) statement_match_moves_guard [banking:edit, oneself, statements:view] · ROWS HELD #ce0aa8d4',
+    'INSERT statement_match_moves_guard [banking:edit, oneself, statements:view] · UPDATE (live cleared ended_at) statement_match_moves_guard [banking:edit, oneself, statements:view] · ROWS HELD #e816492a',
   'axyon_app statement_matches':
-    'INSERT statement_matches_guard [banking:edit, oneself, statements:view] · UPDATE (cleared_by cleared_at ended_by ended_at end_note) statement_matches_guard [banking:edit, oneself, statements:view] · ROWS HELD #32f4d25a',
+    'INSERT statement_matches_guard [banking:edit, oneself, statements:view] · UPDATE (cleared_by cleared_at ended_by ended_at end_note) statement_matches_guard [banking:edit, oneself, statements:view] · ROWS HELD #a5243445',
   'axyon_app statement_passes':
-    'INSERT statement_passes_guard [banking:create, banking:edit, oneself] · UPDATE (wanted_at done_at) statement_passes_guard [banking:create, banking:edit, oneself] · ROWS HELD #08ac7ee2',
+    'INSERT statement_passes_guard [banking:create, banking:edit, oneself] · UPDATE (wanted_at done_at failures failed_at) statement_passes_guard [banking:create, banking:edit, oneself] · ROWS HELD #750caae2',
   'axyon_app statement_profiles':
     'INSERT statement_profiles_guard [banking:edit, oneself, statements:view] · ROWS HELD #f379508d',
   'axyon_app stock_counts':
@@ -394,6 +394,7 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'app_is_own_employee(uuid)': { says: 'asked by the guards #b0a7d6a7', why: 'An employee’s record is the person’s own, by their linked account (0016).' },
   'app_journal_limit()': { says: 'asked by the guards #90de1939', why: 'The amount above which a journal waits for a second person (0029a).' },
   'app_other_limit_cosigners()': { says: 'asked by the guards #ea20a4e4', why: 'How many others could co-sign a limit (0024).' },
+  'app_other_money_in_approvers()': { says: 'asked by the guards #2b023dd2', why: 'How many others could approve money in (0068).' },
   'app_other_order_approvers()': { says: 'asked by the guards #a9d65d1e', why: 'How many others could approve an order (0028).' },
   'app_other_payout_approvers()': { says: 'asked by the guards #ed5f39b1', why: 'How many others could approve a payout recorded by hand (0046).' },
   'app_petty_cash_limit()': { says: 'asked by the guards #4e2cc846', why: 'The amount above which a voucher waits for a second person (0029a).' },
@@ -424,7 +425,7 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'due_held_payments(integer,integer)': { says: 'with its owner’s rights, for axyon_worker #03b130de', why: 'Which held online payments still have no place in To confirm, for the worker (0053). Reads.' },
   'due_payment_checks(timestamp with time zone,integer,integer)': { says: 'with its owner’s rights, for axyon_worker #7e1e4c77', why: 'Which online payments to ask about again, for the worker (0027). Reads.' },
   'due_settlement_syncs(timestamp with time zone,integer)': { says: 'with its owner’s rights, for axyon_worker #35ed9fa5', why: 'Which companies to ask Paystack about payouts for, for the worker (0046). Reads.' },
-  'due_statement_passes(timestamp with time zone,integer)': { says: 'with its owner’s rights, for axyon_worker #2d05ae52', why: 'Which accounts have statement lines due a look, for the worker (0068). Reads.' },
+  'due_statement_passes(timestamp with time zone,integer)': { says: 'with its owner’s rights, for axyon_worker #e8646945', why: 'Which accounts have statement lines due a look, for the worker (0068). Reads.' },
   'erase_file(uuid,text,text,boolean)': { says: 'with its owner’s rights, for other functions #705db5c9', why: 'Takes a file’s contents out and writes its permanent record, for the three functions that ask who first (0050).' },
   'erase_mistaken_file(uuid,text,boolean)': { says: 'with its owner’s rights, for axyon_app #452f62bb', why: 'Takes out a file added by mistake; asks for the company’s owner, and a reason, itself (0050).' },
   'etims_companies_due(timestamp with time zone)': { says: 'with its owner’s rights, for axyon_worker #b86236d9', why: 'Which companies have something to send to KRA, for the worker (0026). Reads.' },
@@ -444,6 +445,7 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'payment_callback_attempt(bytea)': { says: 'with its owner’s rights, for axyon_public #753313f5', why: 'Finds the online payment a provider’s callback is about, by its token (0006). Reads.' },
   'payment_hook_company(text)': { says: 'with its owner’s rights, for axyon_public #54e9039c', why: 'Finds the company a provider’s webhook is for, by its address (0006). Reads.' },
   'payment_phone_recent(bytea,timestamp with time zone)': { says: 'with its owner’s rights, for axyon_app #e6ddd4cc', why: 'How often one phone was prompted, over every company: counts only (0006). Reads.' },
+  'payout_on_its_way(uuid,date,bigint)': { says: 'with its owner’s rights, for axyon_app #873c54ce', why: 'The day of a Paystack payout of one net amount on its way to an account, for the rule against recording money twice: a day only, for whoever works with payments or statements (0068). Reads.' },
   'public_document(bytea,boolean)': { says: 'with its owner’s rights, for axyon_public #68e7bd0a', why: 'What a client sees through a link; notes that it was opened (0005, 0026).' },
   'public_image(bytea,text)': { says: 'with its owner’s rights, for axyon_public #1338f776', why: 'The pictures on a document a client opened by its link (0005). Reads.' },
   'public_invitation(bytea)': { says: 'with its owner’s rights, for axyon_provisioner, axyon_public #b192b564', why: 'An invitation, by its token, for the page that joins people (0005). Reads.' },

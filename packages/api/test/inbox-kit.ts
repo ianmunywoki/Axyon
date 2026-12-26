@@ -75,13 +75,13 @@ export const lineOn = (kit: Kit, ...a: [companyId: string, account: string, amou
  * Money that came through no client's payment link, waiting: a line of the bank's statement, or a charge
  * Paystack reports that Axyon did not start. Written as system work writes it (G2-12 and G2-03).
  */
-export async function openMoney(kit: Kit, co: Co, amount: number, o: { on?: string; kind?: 'bank' | 'mpesa' | 'paystack'; /** Who has said it is none of what the books hold already (0068). */ cleared?: string } = {}): Promise<string> {
+export async function openMoney(kit: Kit, co: Co, amount: number, o: { on?: string; kind?: 'bank' | 'mpesa' | 'paystack'; /** Who has said it is none of what the books hold already (0068). */ cleared?: string; /** Who imported its statement: else somebody outside the team. */ importedBy?: string } = {}): Promise<string> {
   const id = randomUUID();
   const kind = o.kind ?? 'bank';
   const on = o.on ?? '2026-12-08';
   const account = (await kit.pg.query<{ id: string }>(`select id from money_accounts where company_id = $1 and kind = $2 order by created_at limit 1`, [co.companyId, kind])).rows[0]!.id;
   if (kind !== 'paystack') {
-    const { line } = await lineOn(kit, co.companyId, account, amount, on);
+    const { line } = await lineOn(kit, co.companyId, account, amount, on, o.importedBy ? { by: o.importedBy } : {});
     return kit.deps.db.run('axyon_app', { companyId: co.companyId, ...(o.cleared ? { userId: o.cleared } : {}) }, async (sql) => {
       const s = (await lineStanding(sql, line))!;
       return (await makeWaiting(sql, kit.deps, co.companyId, { id: account, kind }, [s], o.cleared ?? null))[0]!.arrivalId;

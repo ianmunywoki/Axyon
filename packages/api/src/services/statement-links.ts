@@ -117,7 +117,7 @@ const wayOf = (r: MatchResult): Way | null => (r.level !== 'certain' ? null : r.
 /** Keep what the engine said of the lines still open, in place of what it said last time. */
 async function keep(sql: Sql, companyId: string, accountId: string, results: MatchResult[]): Promise<void> {
   const rows = results.flatMap((r) => {
-    const seen = r.suggestions.filter(isKept).slice(0, 5).map((s): Seen => ({ key: s.key, level: s.level === 'certain' ? 'strong' : s.level, kind: s.target.kind as SeenKind, reasons: s.reasons.map((x) => x.code) }));
+    const seen = r.suggestions.filter(isKept).slice(0, 5).map((s): Seen => ({ key: s.target.kind === 'entry' ? s.target.entryIds[0]! : s.key, level: s.level === 'certain' ? 'strong' : s.level, kind: s.target.kind as SeenKind, reasons: s.reasons.map((x) => x.code) }));
     return seen.length ? [{ id: r.lineId, level: seen[0]!.level, seen }] : [];
   });
   await sql.query(`delete from statement_suggestions where money_account_id = $1::uuid`, [accountId]);
@@ -161,7 +161,7 @@ export async function lookOverAccount(deps: Deps, companyId: string, accountId: 
     await keep(sql, companyId, accountId, results);
     await sql.query(
       `insert into statement_passes (company_id, money_account_id, wanted_at, done_at) values ($1::uuid, $2::uuid, $3::timestamptz, $3::timestamptz)
-       on conflict (company_id, money_account_id) do update set done_at = $3::timestamptz`, [companyId, accountId, started]);
+       on conflict (company_id, money_account_id) do update set done_at = $3::timestamptz, failures = 0, failed_at = null`, [companyId, accountId, started]);
   });
   return { linked, made };
 }
@@ -178,7 +178,7 @@ export const statementPaymentsJob: JobSpec = {
     const { rows } = await sql.query<{ company_id: string; money_account_id: string }>(`select company_id, money_account_id from due_statement_passes($1::timestamptz, $2::int)`, [deps.now().toISOString(), PASS_LIMIT]);
     return rows.map((r) => ({ companyId: r.company_id, item: r.money_account_id }));
   },
-  handle: async (deps, companyId, items, _inCompany, budget) => {
+  handle: async (deps, companyId, items, inCompany, budget) => {
     let changed = 0;
     let errors = 0;
     for (const id of items) {
@@ -188,7 +188,10 @@ export const statementPaymentsJob: JobSpec = {
         changed += linked + made;
       } catch (err) {
         // Somebody typed the same payment, or matched the same line, a moment ago: the next look sees it.
-        if (pgCode(err) !== '23505' && pgCode(err) !== 'P0036') errors += 1;
+        if (pgCode(err) === '23505' || pgCode(err) === 'P0036') continue;
+        errors += 1;
+        // It waits longer each time, and behind the others, so that one account never holds the rest up.
+        await inCompany((sql) => sql.query(`update statement_passes set failures = failures + 1, failed_at = $2::timestamptz where money_account_id = $1::uuid`, [id, deps.now().toISOString()]));
       }
     }
     return { changed, errors };

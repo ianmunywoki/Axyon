@@ -164,7 +164,7 @@ async function thoughtsOn(sql: Sql, actor: Actor, lineIds: string[]): Promise<Ma
   if (!lineIds.length) return new Map();
   const { rows } = await sql.query<{ line: string; level: string; seen: { key: string; level: string; kind: string }[] }>(`select statement_line_id as line, level, suggestions as seen from statement_suggestions where statement_line_id = any($1::uuid[])`, [lineIds]);
   const refOf = (key: string): MoveRef | null => {
-    const [kind, id, n] = key.split('entry:payment:').join('payment:').replace(/^entry:entry:/, 'entry:').split(':');
+    const [kind, id, n] = key.split(':');
     return kind === 'payment' && isUuid(id) ? { arrivalId: id!, entryId: null, lineNo: null } : kind === 'entry' && isUuid(id) && /^[0-9]+$/.test(n ?? '') ? { arrivalId: null, entryId: id!, lineNo: Number(n) } : null;
   };
   const first = rows.map((r) => ({ line: r.line, seen: r.seen[0]!, several: r.seen.filter((s) => s.kind === r.seen[0]!.kind).length > 1 }));

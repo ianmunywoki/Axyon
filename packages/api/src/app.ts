@@ -96,6 +96,7 @@ export const ARTICLE_READS_PER_MINUTE = 30;
 export const MAIL_CHECKS_PER_MINUTE = 10;
 /** Reading the payments inbox and asking what a decision would do; and, counted apart, deciding. */
 export const INBOX_PER_MINUTE = 60;
+export const LOOKS_PER_MINUTE = 6;
 
 const COMPANY_ROUTE = '/v1/companies/:companyId';
 /** Every route that takes an image upload (a PUT with a large body). */
@@ -119,7 +120,9 @@ function personLimit(method: string, route: string | undefined): { family: strin
   if (method === 'POST' && route === `${COMPANY_ROUTE}/desk/articles/:articleId/read`) {
     return { family: 'ar', limit: ARTICLE_READS_PER_MINUTE, message: 'That’s a lot of articles in one minute. Wait a minute and try again.' };
   }
-  if (route.endsWith('/look-again') || route.startsWith(`${COMPANY_ROUTE}/statement-matches`) || route.startsWith(`${COMPANY_ROUTE}/statement-lines/`)) {
+  // Each look reads the whole account.
+  if (route.endsWith('/look-again')) return { family: 'la', limit: LOOKS_PER_MINUTE, message: 'Axyon has just looked. Wait a minute and try again.' };
+  if (route.startsWith(`${COMPANY_ROUTE}/statement-matches`) || route.startsWith(`${COMPANY_ROUTE}/statement-lines/`)) {
     return { family: 'sm', limit: INBOX_PER_MINUTE, message: 'That’s a lot of tries in one minute. Wait a minute and try again.' };
   }
   if (route.startsWith(`${COMPANY_ROUTE}/arrivals/`)) {
@@ -307,6 +310,10 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
       return reply.status(409).send({ error: which === 'entry_matched'
         ? { code: 'SEEN_AT_BANK', message: 'A bank statement line is matched to this, so it can’t be taken back. Unmatch it first, under Statements. Nothing was changed.' }
         : { code: 'NOT_NOW', message: 'That can’t be done with this statement line any more. Nothing was changed. Look at it again.' } });
+    }
+    // A payment from a statement came in for the same money a moment ago (0068): the sheet asks when it is sent again.
+    if (pgCode(err) === 'P0027' && (err as { constraint?: string }).constraint === 'on_a_statement') {
+      return reply.status(409).send({ error: { code: 'ON_STATEMENT', message: 'Nothing was recorded yet. Your statement already shows this money. If this is a different payment, say so and it is recorded.' } });
     }
     // Two people's changes stood in each other's way, and this one was stopped. Nothing of it was kept.
     if (pgCode(err) === '40P01') {

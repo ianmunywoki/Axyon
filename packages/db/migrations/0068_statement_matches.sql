@@ -23,9 +23,8 @@
 -- Nothing here posts to the books. No AI agent, and no work without a person, ends a match.
 --
 -- Functions re-created here are whole copies, with the change named beside each. From 0027:
--- guard_arrival_evidence. From 0044a: guard_statement_line, statement_import_held. From 0046: can_read_payouts.
--- From 0053: guard_arrival_ref, arrival_is_evidenced. From 0058: guard_statement_lines_by. From 0060:
--- guard_arrival, record_arrival_decision, check_arrival_confirmed. (test/matches-guards.test.ts holds each to
+-- guard_arrival_evidence. From 0044a: guard_statement_line, statement_import_held. -- From 0053: guard_arrival_ref, arrival_is_evidenced. From 0058: guard_statement_lines_by. From 0060:
+-- guard_arrival, record_arrival_decision, check_arrival_confirmed, assert_asked. (test/matches-guards.test.ts holds each to
 -- its original but for the lines it names.)
 --
 -- Forward-safe: new tables, empty columns, a wider list of reasons. The new key on journal_lines reads that
@@ -124,6 +123,9 @@ create table statement_passes (
   money_account_id  uuid not null,
   wanted_at         timestamptz not null default now(),
   done_at           timestamptz,
+  -- Looks that failed since the last one that went through: each waits longer than the one before.
+  failures          int not null default 0 check (failures >= 0),
+  failed_at         timestamptz,
   primary key (company_id, money_account_id),
   foreign key (money_account_id, company_id) references money_accounts (id, company_id)
 );
@@ -148,7 +150,7 @@ grant select, insert on statement_matches, statement_match_lines, statement_matc
 grant update (cleared_by, cleared_at, ended_by, ended_at, end_note) on statement_matches to axyon_app;
 grant update (live, ended_at) on statement_match_lines to axyon_app;
 grant update (live, cleared, ended_at) on statement_match_moves to axyon_app;
-grant update (wanted_at, done_at) on statement_passes to axyon_app;
+grant update (wanted_at, done_at, failures, failed_at) on statement_passes to axyon_app;
 
 -- ------------------------------------------------------------------- what the bank showed, beside a payment
 
@@ -195,14 +197,38 @@ language sql stable set search_path = public, pg_temp as $$
 $$;
 
 /**
+ * The day of a Paystack payout of this net that is on its way to an account, near a day; else null. With its owner's
+ * rights, because people who only confirm or approve payments don't read payouts, and the rule below asks for them.
+ */
+create policy payout_asked on provider_settlements for select to current_user using (company_id = app_company_id() and current_setting('app.payout_asked', true) = 'on');
+create or replace function payout_on_its_way(p_account uuid, p_on date, p_amount bigint) returns date
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  found_on date;
+begin
+  if app_user_id() is not null and not (app_can('payments', 'view') or app_can('payments', 'create') or app_can('payments', 'approve') or app_can('statements', 'view')) then
+    return null;
+  end if;
+  perform set_config('app.payout_asked', 'on', true);
+  select s.settled_on into found_on from provider_settlements s
+   where s.company_id = app_company_id() and s.net_minor = p_amount and s.state in ('pending', 'held', 'waiting') and s.settled_on between p_on - 7 and p_on + 7
+     and p_account = coalesce(s.payout_account_id, (select p.paystack_payout_account from payment_settings p where p.company_id = s.company_id))
+   order by abs(s.settled_on - p_on), s.settled_on limit 1;
+  perform set_config('app.payout_asked', '', true);
+  return found_on;
+end $$;
+revoke all on function payout_on_its_way(uuid, date, bigint) from public;
+grant execute on function payout_on_its_way(uuid, date, bigint) to axyon_app;
+
+/**
  * What the books hold already on an account for one amount, within a week of a day, that no statement line is
  * matched to: an entry of its own, a payment recorded or waiting that did not come from a statement, or a
  * Paystack payout on its way there. Any of them may be the money a line shows. (`p_arrival`: the payment asked about.)
  */
 create or replace function statement_twins(p_account uuid, p_on date, p_amount bigint, p_arrival uuid)
-returns table (kind text, arrival_id uuid, journal_entry_id uuid, line_no int, settlement_id uuid, on_day date)
+returns table (kind text, arrival_id uuid, journal_entry_id uuid, line_no int, on_day date)
 language sql stable set search_path = public, pg_temp as $$
-  select 'entry', null::uuid, e.id, l.line_no, null::uuid, e.entry_date
+  select 'entry', null::uuid, e.id, l.line_no, e.entry_date
     from money_accounts m join journal_lines l on l.company_id = m.company_id and l.account_code = m.ledger_account
     join journal_entries e on e.id = l.entry_id and e.company_id = l.company_id
    where m.id = p_account and l.debit_minor - l.credit_minor = p_amount and e.entry_date between p_on - 7 and p_on + 7
@@ -210,15 +236,13 @@ language sql stable set search_path = public, pg_temp as $$
      and payment_of_entry(e.id, m.id, m.company_id) is null
      and not exists (select 1 from statement_match_moves s where s.company_id = l.company_id and s.journal_entry_id = l.entry_id and s.line_no = l.line_no and s.live)
   union all
-  select 'payment', a.id, null, null, null, a.arrived_on
+  select 'payment', a.id, null, null, a.arrived_on
     from arrivals a
    where a.money_account_id = p_account and a.amount_minor = p_amount and a.origin <> 'statement' and a.id is distinct from p_arrival
      and a.state in ('to_confirm', 'awaiting_approval', 'confirmed', 'parked') and a.arrived_on between p_on - 7 and p_on + 7 and not payment_seen_at_bank(a.id, a.company_id)
   union all
-  select 'payout', null, null, null, s.id, s.settled_on
-    from provider_settlements s
-   where s.net_minor = p_amount and s.state in ('pending', 'held', 'waiting') and s.settled_on between p_on - 7 and p_on + 7
-     and p_account = coalesce(s.payout_account_id, (select p.paystack_payout_account from payment_settings p where p.company_id = s.company_id))
+  select 'payout', null, null, null, d.on_day
+    from (select payout_on_its_way(p_account, p_on, p_amount) as on_day) d where d.on_day is not null
 $$;
 
 /** A bank's id or reference as a payment may keep it: written as one word of 6 to 30 letters and digits, with a digit in it, and no phone number. Else null. */
@@ -305,7 +329,7 @@ begin
   if is_schema_admin() then
     return new;
   end if;
-  if app_user_id() is not null and not (app_can('banking', 'edit') and app_can('statements', 'view')) then
+  if app_user_id() is not null and (not (app_can('banking', 'edit') and app_can('statements', 'view')) or exists (select 1 from users u where u.id = app_user_id() and u.is_agent)) then
     raise exception 'Your role does not allow matching statement lines' using errcode = '42501';
   end if;
   select * into h from statement_matches where id = new.match_id and company_id = new.company_id;
@@ -383,6 +407,11 @@ begin
     if not found then
       raise exception 'Axyon: that line is matched already, or gone' using errcode = 'P0036';
     end if;
+    -- What somebody matched may be what kept another line for a person: that one is looked at again.
+    if app_user_id() is not null then
+      insert into statement_passes (company_id, money_account_id) values (new.company_id, new.money_account_id)
+        on conflict (company_id, money_account_id) do update set wanted_at = now();
+    end if;
   else
     update statement_lines set state = 'open' where id = new.statement_line_id and company_id = new.company_id and state = 'matched';
     -- The money it shows is looked over again.
@@ -456,6 +485,13 @@ begin
     raise exception 'Axyon: a matched payment names the line that shows it' using errcode = 'P0036';
   end if;
   if h.door = 'arrived' then
+    -- Money from before the opening balances is in them already (asked as the match is made: balances can be brought in later).
+    if h.made_at = now() and exists (
+         select 1 from statement_match_lines l join statement_lines s on s.id = l.statement_line_id and s.company_id = l.company_id
+           join import_batches b on b.company_id = s.company_id and b.kind = 'opening_balances' and b.journal_entry_id is not null and b.reversed_at is null and s.line_date < b.opening_date
+          where l.match_id = h.id) then
+      raise exception 'Axyon: the opening balances hold that money already' using errcode = 'P0036';
+    end if;
     if n_lines <> 1 or n_moves <> 1 or not exists (
          select 1 from statement_match_moves m join arrivals a on a.id = m.arrival_id and a.company_id = m.company_id
            join statement_match_lines l on l.match_id = m.match_id join statement_lines s on s.id = l.statement_line_id and s.company_id = l.company_id
@@ -577,6 +613,24 @@ end $$;
 create constraint trigger arrival_evidence_matched after insert on arrival_evidence
   deferrable initially deferred for each row when (new.kind = 'statement' and not journal_writer_is_admin()) execute function check_statement_evidence();
 
+/** A reference said to be a statement's is its line's own: Axyon's for the line, or the bank's as the bank wrote it, in that account's own scope. */
+create or replace function check_statement_reference() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+begin
+  if not exists (
+       select 1 from arrivals a join statement_match_moves m on m.arrival_id = a.id and m.company_id = a.company_id join statement_match_lines l on l.match_id = m.match_id and l.company_id = m.company_id
+         join statement_lines s on s.id = l.statement_line_id and s.company_id = l.company_id join money_accounts c on c.id = s.money_account_id and c.company_id = s.company_id
+        where a.id = new.arrival_id and a.company_id = new.company_id and a.origin = 'statement'
+          and (new.scope = 'bank:' || c.id and new.reference = 'STM' || upper(replace(s.id::text, '-', ''))
+               or new.scope = case c.kind when 'bank' then 'bank:' || c.id else c.kind end
+                  and new.reference is not distinct from coalesce(statement_reference(s.bank_id), case when c.kind = 'bank' then statement_reference(s.reference) end))) then
+    raise exception 'Axyon: that reference is not the one on its statement line' using errcode = 'P0036';
+  end if;
+  return null;
+end $$;
+create constraint trigger arrival_refs_on_statement after insert on arrival_refs
+  deferrable initially deferred for each row when (new.kind = 'statement' and not journal_writer_is_admin()) execute function check_statement_reference();
+
 /** What the bank shows is not reversed under its match. A payment is undone as before: its match holds the payment, not its entries. */
 create or replace function refuse_reversing_matched() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
@@ -603,7 +657,7 @@ begin
     return new;
   end if;
   if app_user_id() is not null then
-    if not (app_can('banking', 'create') or app_can('banking', 'edit')) or (case when tg_op = 'INSERT' then new.done_at is not null else new.done_at is distinct from old.done_at end) then
+    if not (app_can('banking', 'create') or app_can('banking', 'edit')) or (case when tg_op = 'INSERT' then new.done_at is not null or new.failures <> 0 or new.failed_at is not null else (new.done_at, new.failures, new.failed_at) is distinct from (old.done_at, old.failures, old.failed_at) end) then
       raise exception 'Your role does not allow this' using errcode = '42501';
     end if;
     new.wanted_at := now();
@@ -636,12 +690,64 @@ begin
   perform set_config('app.worker_scan', 'statements', true);
   return query
     select p.company_id, p.money_account_id from statement_passes p
-     where p.done_at is null or p.wanted_at > p.done_at or p.done_at < p_now - interval '1 hour'
-     order by p.done_at nulls first, p.company_id, p.money_account_id limit p_limit;
+     where (p.done_at is null or p.wanted_at > p.done_at or p.done_at < p_now - interval '1 hour')
+       -- One that failed waits twice as long each time, up to an hour, and behind the others.
+       and (p.failed_at is null or p.failed_at < p_now - least(60, 2 ^ p.failures) * interval '1 minute')
+     order by p.failures, p.done_at nulls first, p.company_id, p.money_account_id limit p_limit;
   perform set_config('app.worker_scan', '', true);
 end $$;
 revoke all on function due_statement_passes(timestamptz, int) from public;
 grant execute on function due_statement_passes(timestamptz, int) to axyon_worker;
+
+-- ------------------------------------------------------------------- the same money, typed after its statement
+
+-- Kept when somebody types a payment that a statement shows already, and says that it is another one: whoever recorded it.
+alter table arrivals add column another_payment boolean not null default false;
+alter table arrivals add constraint arrivals_another_payment check (not another_payment or origin in ('hand', 'paste'));
+grant update (another_payment) on arrivals to axyon_app;
+
+/** A payment from a statement, for one amount on one account within a week of a day, that stands or waits: the money somebody is typing may be it. */
+create or replace function statement_payment_like(p_account uuid, p_on date, p_amount bigint, p_company uuid) returns uuid
+language sql stable set search_path = public, pg_temp as $$
+  select a.id from arrivals a
+   where a.company_id = p_company and a.money_account_id = p_account and a.amount_minor = p_amount and a.origin = 'statement'
+     and a.state in ('to_confirm', 'awaiting_approval', 'confirmed', 'parked') and a.arrived_on between p_on - 7 and p_on + 7
+   order by abs(a.arrived_on - p_on), a.arrived_on, a.id limit 1
+$$;
+
+/** Typed or pasted, and on a statement already: refused, unless whoever records it says it is another payment. */
+create or replace function check_typed_once() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+begin
+  if exists (select 1 from arrivals a where a.id = new.id and a.company_id = new.company_id and a.state = 'confirmed' and not a.another_payment and a.amount_minor = new.amount_minor)
+     and statement_payment_like(new.money_account_id, new.arrived_on, new.amount_minor, new.company_id) is not null then
+    raise exception 'Axyon: a payment from a statement is here for the same money' using errcode = 'P0027', constraint = 'on_a_statement';
+  end if;
+  return null;
+end $$;
+create constraint trigger arrivals_typed_once after insert on arrivals
+  deferrable initially deferred for each row when (new.origin in ('hand', 'paste') and not journal_writer_is_admin()) execute function check_typed_once();
+create constraint trigger arrivals_grown_once after update of amount_minor on arrivals
+  deferrable initially deferred for each row when (new.origin in ('hand', 'paste') and new.amount_minor > old.amount_minor and not journal_writer_is_admin()) execute function check_typed_once();
+
+-- ------------------------------------------------------------------- other money in, from one's own import
+
+/** Is a statement that this person alone imported all that shows this payment? The file could be made up. */
+create or replace function arrival_from_own_import(p_arrival uuid, p_person uuid, p_company uuid) returns boolean
+language sql stable set search_path = public, pg_temp as $$
+  select exists (select 1 from arrivals a where a.id = p_arrival and a.company_id = p_company and a.origin = 'statement')
+     and not exists (select 1 from arrival_evidence e where e.company_id = p_company and e.arrival_id = p_arrival and e.withdrawn_at is null and (e.rank = 1 or e.kind = 'statement' and exists (select 1 from unnest(e.imported_by) u where u <> p_person)))
+$$;
+
+/** Anyone else, active in this company and not an AI agent, who may approve money in. The test app_other_payout_approvers() makes for payouts. */
+create or replace function app_other_money_in_approvers() returns integer
+language sql stable as $$
+  select count(distinct m.user_id)::int
+    from memberships m join role_permissions rp on rp.role_id = m.role_id and rp.company_id = m.company_id and rp.scope = 'all'
+    join users u on u.id = m.user_id
+   where m.company_id = app_company_id() and m.status = 'active' and m.user_id <> app_user_id() and not u.is_agent
+     and rp.module = 'payments' and rp.action in ('approve', 'admin')
+$$;
 
 -- ------------------------------------------------------------------- others' functions, whole, with what changes
 
@@ -724,6 +830,10 @@ begin
      or (new.clash_arrival_id is distinct from old.clash_arrival_id
          and not (person is null and old.clash_arrival_id is null and old.state = 'to_confirm' and new.state = 'to_confirm')) then
     raise exception 'Axyon: an arrival keeps its money, account, origin and who recorded it' using errcode = 'P0027';
+  end if;
+  -- "It is another payment" is said as money is added to one, by whoever records it, and is never taken back.
+  if new.another_payment <> old.another_payment and (not new.another_payment or person is null or not app_can('payments', 'create') or new.amount_minor <= old.amount_minor) then
+    raise exception 'Axyon: what a person said of a payment stays as it was' using errcode = 'P0027';
   end if;
   if old.state = 'reversed' then
     raise exception 'Axyon: a reversed payment stays reversed' using errcode = 'P0027';
@@ -1203,6 +1313,34 @@ end $$;
 drop trigger arrival_evidence_guard on arrival_evidence;
 create trigger arrival_evidence_guard before insert or update on arrival_evidence for each row execute function guard_arrival_evidence();
 
+-- 0060's: other money in from one's own import takes a second person, and the company's owner is alone in it only while nobody else could approve.
+
+create or replace function assert_asked(e journal_entries, l arrival_allocations, p_outcome text) returns arrival_decisions
+language plpgsql stable set search_path = public, pg_temp as $$
+declare
+  me uuid := app_user_id();
+  a arrivals;
+  ask arrival_decisions;
+begin
+  select * into a from arrivals where id = l.arrival_id and company_id = l.company_id;
+  ask := ask_being_done(l.arrival_id, l.company_id);
+  if a.id is null or ask.id is null or ask.outcome <> p_outcome or not arrival_is_open_money(a) then
+    raise exception 'Axyon: only money that came from no client, and that somebody said is this' using errcode = '23514';
+  end if;
+  if e.prepared_by is distinct from ask.decided_by or a.confirmed_by is distinct from ask.decided_by or e.approved_by is distinct from a.approved_by then
+    raise exception 'Axyon: this entry is in the name of whoever asked, and of whoever approved it' using errcode = '23514';
+  end if;
+  if ask.decided_by = me then
+    if e.approved_by is not null or (ask_needs_second(ask) and not app_is_company_owner())
+       or (p_outcome = 'other' and arrival_from_own_import(a.id, me, a.company_id) and not (app_is_company_owner() and app_other_money_in_approvers() = 0)) then
+      raise exception 'This waits for a second person' using errcode = '42501';
+    end if;
+  elsif e.approved_by is distinct from me or not approving_now(a.id, a.company_id) then
+    raise exception 'Someone else, allowed to approve, answers what was asked' using errcode = '42501';
+  end if;
+  return ask;
+end $$;
+
 -- 0053's: what a statement showed counts while its match holds.
 
 create or replace function arrival_is_evidenced(p_arrival uuid, p_company uuid) returns boolean
@@ -1275,14 +1413,6 @@ language sql stable set search_path = public, pg_temp as $$
                           and (o.id = l.import_id or exists (select 1 from statement_line_seen s where s.line_id = l.id and s.import_id = o.id)))
        and (l.import_id = p_import or exists (select 1 from statement_line_seen s where s.line_id = l.id and s.import_id = p_import))
   ) then 'matched' end
-$$;
-
--- 0046's: whoever approves money in is asked whether a payout explains it, so they read payouts.
-
-create or replace function can_read_payouts() returns boolean
-language sql stable as $$
-  select app_user_id() is null or app_can('payments', 'view') or app_can('payments', 'create') or app_can('payments', 'edit') or app_can('payments', 'approve')
-      or app_can('banking', 'view') or app_can('payouts', 'create') or app_can('banking', 'approve')
 $$;
 
 /**

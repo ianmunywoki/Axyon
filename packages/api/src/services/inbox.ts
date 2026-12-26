@@ -485,7 +485,7 @@ async function work(sql: Sql, deps: Deps, actor: Actor, a: ArrivalRow, d: Decisi
   await assertNotInBooks(sql, a);
   if (isOpen(d.outcome)) {
     const open = await workOpen(sql, deps, a, d.outcome, { reason: d.open?.reason ?? null, account: d.open?.account ?? null, otherAccountId: d.open?.otherAccountId ?? null, invoiceIds: d.invoiceIds }, lock, (ids, l) => invoiceRows(sql, ids, l));
-    const waits = open.second && !actor.isOwner;
+    const waits = await waitsForSecond(sql, actor, a, open);
     return { decision: d, client: null, shares: [], rest: 0, credit: 0, postedOn: open.postedOn, same: null, stamp: open.stamp, open, waits, needsWords: d.outcome === 'other',
       lines: waits ? [...open.lines, 'This waits for a second person. Nothing is recorded until they approve it.'] : open.lines };
   }
@@ -542,6 +542,18 @@ async function work(sql: Sql, deps: Deps, actor: Actor, a: ArrivalRow, d: Decisi
     stamp: stampOf([a.id, amount, a.account_id, a.arrived_on, d.outcome, d.part, client.id, client.code,
       shares.map((s) => [s.invoiceId, s.invoice.status, s.invoice.gross, s.invoice.credited, s.invoice.settled, s.cash, s.withheldIncomeTax, s.withheldVat, s.kind, s.creditFirst, s.postedOn]), rest, credit, postedOn]),
   };
+}
+
+/**
+ * Whether what was said of this money waits for a second person. The company's owner is one alone by the
+ * inbox's own rule; but other money in that only a statement they imported themselves shows is theirs alone
+ * only while nobody else could approve it, because a file can be made up. (0068 asks the same again.)
+ */
+async function waitsForSecond(sql: Sql, actor: Actor, a: ArrivalRow, open: OpenWork): Promise<boolean> {
+  if (open.second && !actor.isOwner) return true;
+  if (open.outcome !== 'other') return false;
+  const { rows } = await sql.query<{ own: boolean; others: number }>(`select arrival_from_own_import($1::uuid, $2::uuid, app_company_id()) as own, app_other_money_in_approvers() as others`, [a.id, actor.userId]);
+  return rows[0]!.own && !(actor.isOwner && rows[0]!.others === 0);
 }
 
 /**
@@ -697,7 +709,7 @@ async function decide(sql: Sql, deps: Deps, actor: Actor, id: string, d: Decisio
     return { ...(await outcomeOf(sql, a.id)), replayed: false };
   }
   if (w.open) {
-    const waits = w.open.second && !actor.isOwner;
+    const waits = w.waits === true;
     await writeAsk(sql, actor, a, w.open, { words: d.words ?? null, key: o.key, digest, waits });
     if (waits) {
       if (a.state === 'to_confirm') await sql.query(`update arrivals set state = 'awaiting_approval', updated_at = $2::timestamptz where id = $1::uuid`, [a.id, now]);
@@ -831,13 +843,13 @@ async function outcomeOf(sql: Sql, id: string) {
  * The payment sheet, given the code of a payment that is waiting here: the same decision, for the one
  * invoice it was opened on. What was typed must be what arrived; it is never used in its place.
  */
-export async function confirmTyped(sql: Sql, deps: Deps, actor: Actor, w: { arrivalId: string; amount: number; arrivedOn: string }, t: { invoiceId: string; amount: number; date: string; reference: string; requestKey: string }) {
+export async function confirmTyped(sql: Sql, deps: Deps, actor: Actor, w: { arrivalId: string; amount: number; arrivedOn: string; origin: string }, t: { invoiceId: string; amount: number; date: string; reference: string; requestKey: string }) {
   if (t.amount !== w.amount || t.date !== w.arrivedOn) {
     const sees = actor.can('payments', 'view');
     throw new ApiError(409, 'WAITING_TO_CONFIRM',
       sees
-        ? `Nothing was recorded. Payment ${t.reference} arrived online and is waiting for you: ${kes(w.amount)} on ${day(w.arrivedOn)}. Record it with that amount and date.`
-        : `Nothing was recorded. Payment ${t.reference} arrived online and is waiting to be confirmed.`,
+        ? `Nothing was recorded. Payment ${t.reference} ${w.origin === 'statement' ? 'is on your statement' : 'arrived online'} and is waiting for you: ${kes(w.amount)} on ${day(w.arrivedOn)}. Record it with that amount and date.`
+        : `Nothing was recorded. Payment ${t.reference} ${w.origin === 'statement' ? 'is on your statement' : 'arrived online'} and is waiting to be confirmed.`,
       { arrivalId: w.arrivalId, ...(sees ? { amount: w.amount, date: w.arrivedOn } : {}) });
   }
   // Whoever types the code of a payment has found it in the account.
