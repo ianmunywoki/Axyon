@@ -70,7 +70,7 @@ describe('the register', () => {
   });
 
   it('gives no role the rights of another', async () => {
-    // Production's one login may switch to the five, and holds nothing itself: bootstrap.sql, checked as the API starts.
+    // Production’s logins may each take their own, and hold nothing themselves: bootstrap.sql, checked as the API starts.
     expect(await q(`select r.rolname as gets, g.rolname as of from pg_auth_members m join pg_roles r on r.oid = m.member join pg_roles g on g.oid = m.roleid
                      where r.rolname !~ '^pg_' and g.rolname !~ '^pg_' and not r.rolsuper`)).toEqual([]);
   });
