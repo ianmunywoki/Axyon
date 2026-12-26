@@ -22,8 +22,8 @@ export async function rulesKit(domain: string) {
   const ok = <T extends { status: number; body: unknown }>(r: T, status = 200): T['body'] => { expect(r.status, JSON.stringify(r.body)).toBe(status); return r.body; };
 
   /** SQL as one of the app's roles, for one person of one company, in one transaction; undone unless `keep`. */
-  async function as<T>(role: string, ctx: { person?: string | null; company?: string; run?: string; keep?: boolean }, fn: (sql: typeof q) => Promise<T>): Promise<T> {
-    await kit.pg.exec('begin');
+  async function as<T>(role: string, ctx: { person?: string | null; company?: string; run?: string; keep?: boolean; isolation?: string }, fn: (sql: typeof q) => Promise<T>): Promise<T> {
+    await kit.pg.exec(ctx.isolation ? `begin isolation level ${ctx.isolation}` : 'begin');
     let done = false;
     try {
       await kit.pg.exec(`set local role ${role}`);

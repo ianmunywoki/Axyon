@@ -201,6 +201,25 @@ describe('someone who sees only their own', () => {
   });
 });
 
+describe('a version left hanging (review, A-L2)', () => {
+  it('can’t be: it is written with the change that moves its rule to it, or not at all', async () => {
+    const id = await k.makeRule(k.accountant);
+    for (const who of [k.A.userId, k.accountant.id]) {
+      await expect(k.as('axyon_app', { person: who, keep: true }, (q) => q(`insert into automation_rule_versions (rule_id, version, company_id, name, trigger_type, steps, created_by) values ($1, 2, $2, 'Left', 'invoice.issued', $3::jsonb, $4)`, [id, k.A.companyId, step(), who])), who).rejects.toMatchObject({ code: '23514' });
+    }
+    expect(k.ok(await k.accountant.c.put(`${k.A.base}/rules/${id}`, { ...k.rule({ name: 'Still hers' }), version: 1 }))).toMatchObject({ version: 2, name: 'Still hers' });
+  });
+});
+
+describe('a transaction with one old picture of the data (review, A-L5)', () => {
+  it('changes no rule: how many are on is counted from what others have just done', async () => {
+    const id = await k.makeRule(k.accountant, {}, false);
+    for (const level of ['repeatable read', 'serializable']) {
+      expect(await k.refused('axyon_app', { person: k.accountant.id, isolation: level }, `update automation_rules set status = 'on' where id = $1`, [id]), level).toMatchObject({ code: '0A000' });
+    }
+  });
+});
+
 describe('handing a rule on', () => {
   it('is refused in the statement that switches it on, so nobody finds a running rule in their name', async () => {
     const id = await k.makeRule(k.accountant, {}, false);
@@ -227,10 +246,10 @@ describe('whoever runs the server', () => {
   it('stops them all at once by taking the role’s rights: the run is refused, and the rule stops and says so', async () => {
     const id = await k.makeRule(k.accountant);
     await k.invoice();
-    const block = doc.slice(doc.indexOf('revoke insert on notices, audit_log from axyon_rules;')).split('```')[0]!;
+    const block = doc.slice(doc.indexOf('revoke insert on notices from axyon_rules;')).split('```')[0]!;
     await k.kit.pg.exec(block);
     try { await k.pass(); } finally {
-      await k.kit.pg.exec(`grant insert (id, company_id, user_id, kind, subject_type, subject_id, params) on notices to axyon_rules; grant insert (company_id, actor_id, action, target_type, target_id, detail) on audit_log to axyon_rules;
+      await k.kit.pg.exec(`grant insert (id, company_id, user_id, kind, subject_type, subject_id, params) on notices to axyon_rules;
         grant execute on function rules_begin(uuid, uuid), rules_finish(uuid, uuid), rule_notices_lately(uuid) to axyon_rules`);
     }
     expect(await k.status(id)).toEqual({ status: 'stopped', stopped_reason: 'NOT_ALLOWED' });

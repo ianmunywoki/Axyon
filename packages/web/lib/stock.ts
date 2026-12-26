@@ -25,7 +25,9 @@ export const nameList = (names: string[]): string => (names.length <= 1 ? names.
 
 export interface StockSettings { enabled: boolean; valuation: 'average' | 'fifo'; allowNegative: boolean; valuationFixed: boolean; canChange: boolean;
   /** Only the company's registered owner lets stock go below zero. */
-  canAllowNegative: boolean }
+  canAllowNegative: boolean;
+  /** What an invoice prints about its goods. */
+  invoiceSerials: boolean; invoiceLocation: boolean }
 
 export interface CountLine {
   itemId: string; item: string; sku: string | null; unit: string | null; batch: string | null; serial: string | null; expiresOn: string | null;

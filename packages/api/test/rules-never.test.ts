@@ -13,7 +13,6 @@ beforeEach(async () => { await k.wipe(); });
 
 /** All the role holds: by table, right and column. A step that comes later adds its own line here, read by its reviewer. */
 const HOLDS = [
-  'audit_log INSERT action,actor_id,company_id,detail,target_id,target_type',
   'automation_events SELECT company_id,id,path,payload,subject_id,subject_type,type',
   'automation_rule_versions SELECT company_id,rule_id,steps,trigger_days,trigger_type,version',
   'automation_runs SELECT author_id,company_id,event_id,id,rule_id,status,tries,version',
@@ -87,8 +86,8 @@ describe('in the middle of a real run, with the company’s owner as its author'
     [k.A.companyId, over.user ?? k.viewer.id, over.kind ?? 'rule_invoice_issued', over.type ?? 'invoice', subject, over.params ? JSON.stringify(over.params) : null, t.run, k.A.userId, t.event]);
   };
 
-  it('writes to no table but two, whatever the statement', async () => {
-    const tables = await k.q<{ t: string }>(`select relname as t from pg_class where relnamespace = 'public'::regnamespace and relkind in ('r', 'p') and relname not in ('notices', 'audit_log') order by 1`);
+  it('writes to no table but one, whatever the statement', async () => {
+    const tables = await k.q<{ t: string }>(`select relname as t from pg_class where relnamespace = 'public'::regnamespace and relkind in ('r', 'p') and relname <> 'notices' order by 1`);
     expect(tables.length).toBeGreaterThan(110);
     const open: string[] = [];
     await k.as('axyon_rules', { person: k.A.userId, run: t.run }, async (q) => {
@@ -145,17 +144,51 @@ describe('in the middle of a real run, with the company’s owner as its author'
     })).toEqual([{ owner: false, brand: false }]);
   });
 
-  it('writes one line of the audit log: that it ran. No other, in nobody else’s name', async () => {
-    const line = (action: string, detail: object | null, over: { rule?: string; actor?: string; type?: string } = {}) => during(
-      `insert into audit_log (company_id, actor_id, action, target_type, target_id, detail) values ($1, $2, $3, $4, $5, coalesce($6::jsonb, '{}'))`,
-      [k.A.companyId, over.actor ?? k.A.userId, action, over.type ?? 'automation_rule', over.rule ?? ruleId, detail && JSON.stringify(detail)]);
-    const right = { run: t.run, event: t.event, told: 1 };
-    expect(await line('rule.ran', right)).toBeNull();
-    for (const [what, r] of Object.entries({
-      'another action': await line('bill.approved', right), 'a stop': await line('rule.stopped', { run: t.run, reason: 'NOT_ALLOWED' }), 'another rule': await line('rule.ran', right, { rule: k.uuid() }), 'another thing': await line('rule.ran', right, { type: 'bill' }),
-      'more words': await line('rule.ran', { ...right, note: 'x' }), 'fewer': await line('rule.ran', { run: t.run, event: t.event }), 'another run': await line('rule.ran', { ...right, run: k.uuid() }), 'another event': await line('rule.ran', { ...right, event: k.uuid() }),
-      'a word for a count': await line('rule.ran', { ...right, told: 'all' }), 'no detail': await line('rule.ran', null), 'another person': await line('rule.ran', right, { actor: k.accountant.id }),
-    })) expect(r, what).toMatchObject({ code: '42501' });
+  it('writes nothing in the audit log: the database does, once, as the run ends, with a count of its own (review, A-L3)', async () => {
+    const line = `insert into audit_log (company_id, actor_id, action, target_type, target_id, detail) values ($1, $2, $3, 'automation_rule', $4, $5::jsonb)`;
+    const with_ = (action: string, told: unknown) => [k.A.companyId, k.A.userId, action, ruleId, JSON.stringify({ run: t.run, event: t.event, told })];
+    expect(await during(line, with_('rule.ran', 1))).toMatchObject({ code: '42501', message: expect.stringMatching(/^permission denied/) });
+    // Were the right given by a slip, the log refuses the role still, whatever the line.
+    await k.kit.pg.exec(`grant insert on audit_log to axyon_rules`);
+    try {
+      for (const action of ['rule.ran', 'rule.stopped', 'bill.approved']) expect(await during(line, with_(action, 999_999)), action).toMatchObject({ code: '42501', message: expect.stringMatching(/writes nothing in the log itself/) });
+    } finally {
+      await k.kit.pg.exec(`revoke insert on audit_log from axyon_rules`);
+    }
+    await k.as('axyon_rules', { person: k.A.userId, run: t.run, keep: true }, async (q) => {
+      await q(`select rules_begin($1, $2)`, [t.run, t.token]);
+      await q(`insert into notices (company_id, user_id, kind, subject_type, subject_id, params) select $1, $2, 'rule_invoice_issued', 'invoice', e.subject_id, jsonb_build_object('run', $3::text, 'by', $4::text, 'number', e.payload->>'number') from automation_events e where e.id = $5`, [k.A.companyId, k.viewer.id, t.run, k.A.userId, t.event]);
+      // Another's token doesn't end it.
+      await q('savepoint s');
+      await expect(q(`select rules_finish($1, $2)`, [t.run, k.uuid()])).rejects.toMatchObject({ code: 'P0066', message: expect.stringMatching(/not yours to end/) });
+      await q('rollback to s');
+      expect(await q(`select rules_finish($1, $2) as n`, [t.run, t.token])).toEqual([{ n: 1 }]);
+    });
+    expect(await k.q(`select actor_id, via_kind, via_id, detail from audit_log where action = 'rule.ran' and target_id = $1`, [ruleId])).toEqual([{ actor_id: k.A.userId, via_kind: 'automation', via_id: t.run, detail: { run: t.run, event: t.event, told: 1 } }]);
+  });
+
+  it('raises no notice of another kind, with or without a run, and whoever is set or nobody (review, A-M1)', async () => {
+    const kinds = (await k.q<{ kind: string }>(`select kind from notice_kinds where not is_run_notice(kind) order by 1`)).map((r) => r.kind);
+    expect(kinds.length).toBeGreaterThan(9);
+    const one = `insert into notices (company_id, user_id, kind, subject_type, subject_id, params) values ($1, $2, $3, 'invoice', gen_random_uuid(), '{}')`;
+    const open: string[] = [];
+    for (const kind of kinds) {
+      for (const [what, ctx] of Object.entries({ nobody: {}, 'nobody, with a run named': { run: t.run }, 'its author': { person: k.A.userId, run: t.run } })) {
+        if (!(await k.refused('axyon_rules', ctx, one, [k.A.companyId, k.A.userId, kind]))) open.push(`${kind}: ${what}`);
+      }
+      if (await during(one, [k.A.companyId, k.A.userId, kind]) === null) open.push(`${kind}: while one runs`);
+    }
+    // And in the middle of one, with the person taken away.
+    await k.as('axyon_rules', { person: k.A.userId, run: t.run }, async (q) => {
+      await q(`select rules_begin($1, $2)`, [t.run, t.token]);
+      await q(`select set_config('app.user_id', '', true)`);
+      for (const kind of [...kinds, 'rule_invoice_issued']) {
+        await q('savepoint s');
+        await q(one, [k.A.companyId, k.A.userId, kind]).then(() => open.push(`${kind}: the person taken away`), () => undefined);
+        await q('rollback to s');
+      }
+    });
+    expect(open).toEqual([]);
   });
 
   it('tells only whom its step names, who may see the record, what happened, in its own words, once', async () => {
@@ -183,14 +216,12 @@ describe('in the middle of a real run, with the company’s owner as its author'
 
 describe('without a run that is under way', () => {
   it('that role writes nothing: knowing the run, its author and even its token opens nothing in another transaction', async () => {
-    const id = await k.makeRule(k.A);
+    await k.makeRule(k.A);
     await k.invoice();
     const t = (await k.take())!;
     const ctx = { person: k.A.userId, run: t.run };
-    const audit = [`insert into audit_log (company_id, actor_id, action, target_type, target_id, detail) values ($1, $2, 'rule.ran', 'automation_rule', $3, $4::jsonb)`, [k.A.companyId, k.A.userId, id, JSON.stringify({ run: t.run, event: t.event, told: 1 })]] as const;
     const notice = [`insert into notices (company_id, user_id, kind) values ($1, $2, 'rule_invoice_issued')`, [k.A.companyId, k.viewer.id]] as const;
     const none = async (what: string) => {
-      expect(await k.refused('axyon_rules', ctx, audit[0], [...audit[1]]), what).toMatchObject({ code: '42501', message: expect.stringMatching(/no rule is running/) });
       expect(await k.refused('axyon_rules', ctx, notice[0], [...notice[1]]), what).toMatchObject({ code: 'P0066' });
       expect(await k.refused('axyon_rules', ctx, `select rules_finish($1, $2)`, [t.run, t.token]), what).toMatchObject({ code: 'P0066' });
       expect(await k.refused('axyon_rules', ctx, `select rule_notices_lately($1)`, [k.viewer.id]), what).toMatchObject({ code: 'P0066' });
@@ -224,7 +255,7 @@ describe('without a run that is under way', () => {
         `insert into notices (company_id, user_id, kind) values ('${k.A.companyId}', '${k.viewer.id}', 'rule_invoice_issued')`, `select rules_begin('${t.run}', '${t.token}')`, `select rules_finish('${t.run}', '${t.token}')`]) {
         await k.as('axyon_rules', { person: k.accountant.id, run: t.run }, async (q) => {
           expect((await q<{ v: string }>(`select rules_begin($1, $2) as v`, [t.run, t.token]))[0]!.v).toBe(what);
-          await expect(q(sql), `${what}: ${sql.slice(0, 40)}`).rejects.toThrow(/no rule is running|not yours to begin/);
+          await expect(q(sql), `${what}: ${sql.slice(0, 40)}`).rejects.toThrow(/no rule is running|not yours to begin|permission denied for table audit_log/);
         });
       }
     }

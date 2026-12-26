@@ -168,6 +168,20 @@ describe.skipIf(!RACE_PG_URL)('rules at the same moment, on PostgreSQL', () => {
     expect(await on()).toBe(25);
   }, 60_000);
 
+  it('A4, with one old picture each: neither passes the limit, because neither is taken (review, A-L5)', async () => {
+    const [a, b] = [await rule(author, false), await rule(owner, false)];
+    const old = async (who: string, id: string) => {
+      const c = await db.pool.connect();
+      try {
+        await c.query('begin isolation level repeatable read; set local role axyon_app');
+        await c.query(`select set_config('app.company_id', $1, true), set_config('app.user_id', $2, true)`, [companyId, who]);
+        await c.query(`update automation_rules set status = 'on' where id = $1`, [id]);
+        return 'on';
+      } catch (err) { return (err as { code: string }).code; } finally { await c.query('rollback'); c.release(); }
+    };
+    expect(await Promise.all([old(author, a), old(owner, b)])).toEqual(['0A000', '0A000']);
+  });
+
   it('A5: two edits of one rule: one wins, the other is told it changed', async () => {
     for (let i = 0; i < 10; i++) {
       const id = await rule(author, false);

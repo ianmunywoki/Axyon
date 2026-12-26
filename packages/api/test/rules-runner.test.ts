@@ -148,6 +148,11 @@ describe('limits', () => {
       expect([await kinds(k.accountant.id), await kinds(k.A.userId)]).toEqual([['rule_held'], ['rule_held']]);
       const col = code === 'HOUR_LIMIT' ? 'hour_full' : 'day_full';
       const back = code === 'HOUR_LIMIT' ? '1 hour' : '1 day';
+      // Read, and held once more the same day: not said again.
+      await force(`update notices set read_at = now() where kind = 'rule_held'`);
+      await k.invoice();
+      await k.pass();
+      expect(await kinds(k.accountant.id)).toEqual(['rule_held']);
       // The window before counted too, but not one with a gap between.
       await force(`update automation_rules set ${col}_at = ${col}_at - interval '${back}' * 2, ${col} = 2`);
       await k.invoice();
@@ -185,7 +190,12 @@ describe('limits', () => {
     await k.invoice();
     await k.pass();
     expect((await kinds(k.viewer.id))).toHaveLength(51);
-    expect((await k.runs(id)).map((r) => [r.status, r.told]).sort()).toEqual([['done', 2], ['done', 3]]);
+    // One of the fifty is a day old: there is room for one more, and being full is not said twice in a day.
+    await force(`update notices set created_at = now() - interval '25 hours' where id = (select id from notices where user_id = $1 and kind = 'rule_invoice_paid' limit 1)`, [k.viewer.id]);
+    await k.invoice();
+    await k.pass();
+    expect((await kinds(k.viewer.id)).filter((x) => x !== 'rule_invoice_paid').sort()).toEqual(['rule_invoice_issued', 'rule_invoice_issued', 'rules_full']);
+    expect((await k.runs(id)).map((r) => [r.status, r.told]).sort()).toEqual([['done', 2], ['done', 3], ['done', 3]]);
     expect(await k.status(id)).toMatchObject({ status: 'on' });
   });
 
@@ -198,12 +208,15 @@ describe('limits', () => {
     expect([await k.notices(k.employee.id), await k.notices(k.pm.id), await k.status(id)]).toEqual([[], [], { status: 'on', stopped_reason: null }]);
   });
 
-  it('five thousand waiting: no more are written, and the invoice is issued all the same', async () => {
+  it('a thousand of one kind waiting: no more of it are written, other kinds are, and the invoice is issued all the same (review, A-L1)', async () => {
     await k.makeRule(k.accountant);
-    await force(`insert into automation_events (company_id, type, subject_type, subject_id, payload) select $1, 'invoice.issued', 'invoice', gen_random_uuid(), '{}' from generate_series(1, 4999)`, [k.A.companyId]);
+    await k.makeRule(k.A, { trigger: 'request.opened' });
+    await force(`insert into automation_events (company_id, type, subject_type, subject_id, payload) select $1, 'invoice.issued', 'invoice', gen_random_uuid(), '{}' from generate_series(1, 999)`, [k.A.companyId]);
     await k.invoice();
     await k.invoice();
-    expect(await k.q(`select count(*)::int as n from automation_events`)).toEqual([{ n: 5000 }]);
+    expect(await k.q(`select count(*)::int as n from automation_events`)).toEqual([{ n: 1000 }]);
+    k.ok(await k.A.c.post(`${k.A.base}/desk/requests`, { subject: 'Printer', clientId: k.client, priority: 'high' }), 201);
+    expect(await k.q(`select type, count(*)::int as n from automation_events group by 1 order by 1`)).toEqual([{ type: 'invoice.issued', n: 1000 }, { type: 'request.opened', n: 1 }]);
   });
 });
 

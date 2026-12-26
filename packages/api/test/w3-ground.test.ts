@@ -180,9 +180,9 @@ describe('the rules role', () => {
     }
   });
 
-  it('can write no audit line without a rule running, with a run named or not (what it may do at all: rules-never.test.ts)', async () => {
+  it('can write no audit line, with a run named or not (what it may do at all: rules-never.test.ts)', async () => {
     const add = `insert into audit_log (company_id, actor_id, action, target_type, target_id) values ($1, $2, 'rule.ran', 'automation_rule', 'x')`;
-    for (const run of ['', randomUUID()]) expect((await refusal(() => as('axyon_rules', A.userId, add, [A.companyId, A.userId], run)))).toMatchObject({ code: '42501', message: expect.stringMatching(/no rule is running/) });
+    for (const run of ['', randomUUID()]) expect((await refusal(() => as('axyon_rules', A.userId, add, [A.companyId, A.userId], run)))).toMatchObject({ code: '42501', message: expect.stringMatching(/permission denied for table audit_log/) });
   });
 });
 

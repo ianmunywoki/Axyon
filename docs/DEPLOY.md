@@ -626,7 +626,7 @@ Then start the older version. What stays behind: the tables, the rules and their
 If rules must stop at once and the API can't be restarted, as the administrator:
 
 ```sql
-revoke insert on notices, audit_log from axyon_rules;
+revoke insert on notices from axyon_rules;
 revoke execute on function rules_begin(uuid, uuid), rules_finish(uuid, uuid), rule_notices_lately(uuid) from axyon_rules;
 ```
 
