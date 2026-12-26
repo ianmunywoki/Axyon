@@ -28,7 +28,7 @@ export default function NewJournalPage() {
   const { me, can } = useCompany();
   // The owner alone posts dollars at a value of their own. For anyone else the shillings are the dollars at the day's rate.
   const owner = can('roles:edit');
-  const { data: chart } = useApi<{ code: string; name: string; type: string; control: boolean; currency?: string }[]>(`/v1/companies/${companyId}/accounts`);
+  const { data: chart } = useApi<{ code: string; name: string; type: string; control: boolean; currency?: string; archived?: boolean }[]>(`/v1/companies/${companyId}/accounts`);
   const { data: limits } = useApi<LimitsData>(`/v1/companies/${companyId}/approval-limits`);
   const LIMIT = limits?.limits.find((l) => l.key === 'journal')?.amount ?? DEFAULT_LIMIT;
   const [date, setDate] = useState(todayIso());
@@ -36,7 +36,8 @@ export default function NewJournalPage() {
   const [rows, setRows] = useState<Row[]>([blank(), blank()]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const accounts = chart ?? [];
+  // Nothing can go through an archived money account, so it isn't offered.
+  const accounts = (chart ?? []).filter((a) => !a.archived);
   const set = (key: number, patch: Partial<Row>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)));
 
   const sums = useMemo(() => {

@@ -6,12 +6,12 @@ Axyon is RADD's business operating system: customers, sales, projects, services,
 
 This repository is the start of the build:
 
-| Package | What it is | Status |
-| --- | --- | --- |
-| `packages/ledger` | The double-entry ledger engine: posting rules, Kenyan tax handling (VAT, withholding tax, withholding VAT, eTIMS checks, Paystack, M-Pesa), versioned tax rule packs, the Kenyan services chart of accounts, trial balance, accrual and cash profit and loss, profitability by division/client/project | 19 tests |
-| `packages/db` | The PostgreSQL foundation: workspaces, companies and subscriptions (one subscription runs one company), people, roles and permissions, the append-only ledger, audit log and activity outbox, with row-level security isolating every company; sign-in, sessions, invoices and receipts | 15 tests |
-| `packages/web` | The web app (Next.js): sign-up and two-step sign-in; **Home** (what needs attention, a swipeable widget stack: money coming in, money flow, cash ahead, revenue by division; Kenyan tax calendar; recent activity; setup steps for new companies); **Settings** (company look with logo and brand colours applied app-wide, company details and tax, sign-in and security); invoices and payments; trial balance. Apple's SF font (Inter elsewhere), light and dark, phone and desktop | 3 tests + browser walk-through |
-| `packages/api` | The API service: sign-up, sign-in with mandatory two-step verification, sessions, role-based permissions, invoices and payments posting through the ledger, trial balance, Home summary, company look and logo, company details, signed-in devices | 47 tests |
+| Package | What it is |
+| --- | --- |
+| `packages/ledger` | The double-entry ledger engine: posting rules, Kenyan tax handling (VAT, withholding tax, withholding VAT, eTIMS checks, Paystack, M-Pesa), versioned tax rule packs, the Kenyan services chart of accounts, trial balance, accrual and cash profit and loss, profitability by division/client/project |
+| `packages/db` | The PostgreSQL foundation: workspaces, companies and subscriptions (one subscription runs one company), people, roles and permissions, the append-only ledger, audit log and activity outbox, with row-level security isolating every company; sign-in, sessions, invoices and receipts |
+| `packages/web` | The web app (Next.js): sign-up and two-step sign-in; **Home** (what needs attention, a swipeable widget stack: money coming in, money flow, cash ahead, revenue by division; Kenyan tax calendar; recent activity; setup steps for new companies); **Settings** (company look with logo and brand colours applied app-wide, company details and tax, sign-in and security); invoices and payments; trial balance. Apple's SF font (Inter elsewhere), light and dark, phone and desktop |
+| `packages/api` | The API service: sign-up, sign-in with mandatory two-step verification, sessions, role-based permissions, invoices and payments posting through the ledger, trial balance, Home summary, company look and logo, company details, signed-in devices |
 
 ## Run it
 

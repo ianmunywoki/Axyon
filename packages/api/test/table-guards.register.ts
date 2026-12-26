@@ -19,7 +19,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app accounts':
     'INSERT accounts_guard [owner] · UPDATE (name) accounts_guard [owner] + accounts_owner_renames [owner] · ROWS HELD #c893623f',
   'axyon_app activity_events':
-    'INSERT activity_events_guard [assets:approve, assets:create, assets:edit, invoices:create, oneself, payments:approve, payments:create, payments:edit] · ROWS HELD #196813ef',
+    'INSERT activity_events_asset_news [assets:create, oneself] + activity_events_guard [assets:approve, assets:create, assets:edit, invoices:create, oneself, payments:approve, payments:create, payments:edit] · ROWS HELD #6cd3b388',
   'axyon_app approval_limit_changes':
     'INSERT approval_limit_changes_guard [controls:approve, controls:edit, oneself, owner] · UPDATE approval_limit_changes_guard [controls:approve, controls:edit, oneself, owner] · ROWS HELD #7b37be79',
   'axyon_app approval_limits':
@@ -175,7 +175,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app memberships':
     'UPDATE (role_id status) memberships_guard [oneself, owner, users:delete, users:edit] · ROWS HELD #09350de1',
   'axyon_app money_accounts':
-    'INSERT money_accounts_foreign [owner] + money_accounts_owner [oneself, owner] · UPDATE (name last_four hint_words opening_date archived_at updated_by updated_at) money_accounts_foreign [owner] + money_accounts_owner [oneself, owner] · ROWS HELD #dc172a95',
+    'INSERT money_accounts_foreign [owner] + money_accounts_owner [oneself, owner] · UPDATE (name last_four hint_words opening_date archived_at updated_by updated_at) money_accounts_foreign [owner] + money_accounts_owner [oneself, owner] · ROWS HELD #2eddca3d',
   'axyon_app month_end_steps':
     'INSERT month_end_steps_guard [oneself, reports:edit] · UPDATE (state figures note done_by done_at) month_end_steps_guard [oneself, reports:edit] · DELETE month_end_steps_guard [oneself, reports:edit] · ROWS HELD #ee04016b',
   'axyon_app notices':
@@ -297,7 +297,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_auth recovery_codes':
     'INSERT NOTHING · UPDATE (used_at) NOTHING · DELETE NOTHING · ROWS HELD #94fa3939',
   'axyon_auth sessions':
-    'INSERT NOTHING · UPDATE (last_seen_at revoked_at) NOTHING · ROWS HELD #1a13fdc3',
+    'INSERT NOTHING · UPDATE (last_seen_at revoked_at) NOTHING · ROWS HELD #dd4eb82e',
   'axyon_auth user_audit_log':
     'INSERT NOTHING · ROWS HELD #7a636eb0',
   'axyon_auth user_credentials':
@@ -313,7 +313,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_provisioner memberships':
     'INSERT memberships_guard [oneself, owner, users:delete, users:edit] · UPDATE (role_id status) memberships_guard [oneself, owner, users:delete, users:edit] · ROWS HELD #fea0f8b0',
   'axyon_provisioner money_accounts':
-    'INSERT money_accounts_founding [a new company] + money_accounts_owner [oneself, owner] + money_accounts_rules [a new company] · ROWS HELD #d8e93957',
+    'INSERT money_accounts_founding [a new company] + money_accounts_owner [oneself, owner] + money_accounts_rules [a new company] + money_accounts_to_money [a new company] · ROWS HELD #050d64e2',
   'axyon_provisioner private_deployment':
     'INSERT NOTHING · ROWS OPEN #25035b3e',
   'axyon_provisioner role_permissions':
