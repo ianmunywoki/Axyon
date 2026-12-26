@@ -152,9 +152,10 @@ restorer() {
     --tuples-only --no-align -v ON_ERROR_STOP=1 --dbname="$target" "$@"
 }
 
-roles=$(admin postgres -c "select count(*) from pg_roles where rolname in ('axyon_owner', 'axyon_api', 'axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker', 'axyon_rules', 'axyon_restore')") ||
+roles=$(admin postgres -c "select count(*) from pg_roles where rolname in ('axyon_owner', 'axyon_api', 'axyon_app', 'axyon_auth', 'axyon_provisioner', 'axyon_public', 'axyon_worker', 'axyon_rules', 'axyon_restore', 'axyon_backup',
+    'axyon_system_api', 'axyon_auth_api', 'axyon_public_api', 'axyon_worker_api', 'axyon_joining_api')") ||
   die "could not reach the postgres service. Start it first: docker compose -f deploy/docker-compose.yml up -d postgres"
-[[ "$roles" == 9 ]] || die "the Axyon roles (axyon_worker, axyon_rules and axyon_restore included) are missing from this Postgres. Run deploy/postgres/bootstrap.sql and restore-role.sql first (the bundled Postgres does both on its first start; on one made before one of them existed, run bootstrap.sql again)."
+[[ "$roles" == 15 ]] || die "some of the Axyon roles and logins are missing from this Postgres. Run: sudo deploy/db-logins.sh --make (the bundled Postgres makes them on its first start; on one made by an earlier version, that adds what came since)."
 
 if [[ "$(admin postgres -c "select count(*) from pg_database where datname = '$target'")" == 1 ]]; then
   tables=$(admin "$target" -c "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public'")
@@ -163,7 +164,7 @@ else
   admin postgres -c "create database \"$target\"" >/dev/null
 fi
 admin "$target" -c "alter schema public owner to axyon_owner" -c "revoke create on schema public from public" >/dev/null
-admin postgres -c "revoke all on database \"$target\" from public" -c "grant connect on database \"$target\" to axyon_owner, axyon_api, axyon_restore" >/dev/null
+admin postgres -c "revoke all on database \"$target\" from public" -c "grant connect on database \"$target\" to axyon_owner, axyon_api, axyon_system_api, axyon_auth_api, axyon_public_api, axyon_worker_api, axyon_joining_api, axyon_backup, axyon_restore" >/dev/null
 
 log "Restoring into database $target, as axyon_restore …"
 SECONDS=0
@@ -194,6 +195,13 @@ log "Restored in ${took}s. Migrations: ${migrations% *} (newest ${migrations#* }
 log "Everything belongs to axyon_owner, the schema matches the manifest, and every journal entry balances. Restore check passed."
 if [[ "$target" == axyon ]]; then
   admin postgres -c "revoke connect on database axyon from axyon_restore" >/dev/null || true
+  # A backup holds no logins: this server's own decide who may do what in the copy.
+  loose=$(admin axyon <"$here/postgres/check-logins.sql") || die "the data is restored, but the database logins could not be checked. Run: sudo deploy/db-logins.sh --check"
+  if [[ -n "$loose" ]]; then
+    printf '%s\n' "$loose" | sed 's/^/  - /' >&2
+    die "the data is restored, but a database login may take more or less than its role (above). Put it right before starting the API: sudo deploy/db-logins.sh --check"
+  fi
+  log "Every database login may take its own role and no other."
 else
   log "When you have finished looking: docker compose -f deploy/docker-compose.yml exec postgres dropdb --username=postgres $target"
 fi

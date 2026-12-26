@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { loginFor, type LoginKey } from './db-logins.js';
 
 /** The slice of a SQL client the services need. Both node-postgres and PGlite fit it. */
 export interface Sql {
@@ -49,11 +50,24 @@ export function pgliteDatabase(db: TransactionCapable): Database {
   };
 }
 
-/** node-postgres pool (production). */
-export function pgDatabase(pool: pg.Pool): Database {
+/** One pool for each kind of work, each signed in with a login of its own (db-logins.ts). */
+export type Pools = Readonly<Record<LoginKey, pg.Pool>>;
+
+/**
+ * node-postgres (production). The connection is picked by the role asked for, and for axyon_app by whether a person
+ * is given: one login may act for people, another only where there is nobody. Given one pool, everything runs
+ * on it: the race tests, whose login is a superuser.
+ */
+export function pgDatabase(pools: Pools | pg.Pool): Database {
+  const one = 'connect' in pools ? (pools as pg.Pool) : null;
   return {
     async run(role, ctx, fn) {
-      const client = await pool.connect();
+      const client = await (one ?? (pools as Pools)[loginFor(role, ctx)]).connect();
+      // The database may end a connection while it is ours (left idle past its limit, or its login shut): with
+      // nobody listening, that would stop the whole process. The next query on it fails, and says so.
+      let gone: Error | undefined;
+      const lost = (err: Error) => { gone = err; };
+      client.on('error', lost);
       try {
         await client.query('begin');
         await enter(client as unknown as Sql, role, ctx);
@@ -61,10 +75,12 @@ export function pgDatabase(pool: pg.Pool): Database {
         await client.query('commit');
         return result;
       } catch (err) {
-        await client.query('rollback').catch(() => undefined);
+        // One that can't even be rolled back is thrown away, never given to the next.
+        await client.query('rollback').catch((e: Error) => { gone ??= e; });
         throw err;
       } finally {
-        client.release();
+        client.off('error', lost);
+        client.release(gone);
       }
     },
   };

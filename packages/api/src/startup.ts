@@ -3,6 +3,7 @@ import { loadMigrations, planMigrations, planProblems, readApplied, type Migrati
 import { clientAddress, parseTrustProxy, type TrustProxy } from './security/client-address.js';
 import { DEFAULT_PASSWORD_THREADS } from './security/password-pool.js';
 import { ConfigError } from './tenancy.js';
+import { connectionsOf, DB_LOGINS, DEFAULT_DB_CONNECTIONS, LEAST_FOR_PEOPLE, loginOf, OTHER_CONNECTIONS, OTHER_MEMBERS, type DbLogin, type LoginKey } from './db-logins.js';
 
 /**
  * Checks the API runs before it listens (server.ts) everywhere except development and tests. Each
@@ -21,18 +22,18 @@ export function startupChecksApply(env: NodeJS.ProcessEnv): boolean {
   return !['development', 'test'].includes(env.NODE_ENV ?? '');
 }
 
-/** Database connections the API opens at most, unless AXYON_DB_CONNECTIONS says otherwise (docs/DEPLOY.md, "Memory"). */
-export const DEFAULT_DB_CONNECTIONS = 10;
-
 /**
- * AXYON_DB_CONNECTIONS: a whole number from 2 to 50. Unset or blank: ten. Anything else stops start-up,
- * so a typo never leaves the API with one connection, or with more than the database has memory for.
+ * AXYON_DB_CONNECTIONS: every login's connections together, a whole number up to 50. Unset or blank: fifteen. The
+ * other logins have ten of them (db-logins.ts) and people get the rest, so with fewer than thirteen people would be
+ * left too few. Anything else stops start-up, so a typo never leaves the API with one connection, or with more
+ * than the database has memory for.
  */
 export function dbConnectionsFromEnv(env: Record<string, string | undefined>): number {
   const raw = env.AXYON_DB_CONNECTIONS?.trim();
   if (!raw) return DEFAULT_DB_CONNECTIONS;
-  if (/^\d{1,2}$/.test(raw) && Number(raw) >= 2 && Number(raw) <= 50) return Number(raw);
-  throw new ConfigError('AXYON_DB_CONNECTIONS must be a whole number from 2 to 50 (or left unset, which is 10).');
+  const least = OTHER_CONNECTIONS + LEAST_FOR_PEOPLE;
+  if (/^\d{1,2}$/.test(raw) && Number(raw) >= least && Number(raw) <= 50) return Number(raw);
+  throw new ConfigError(`AXYON_DB_CONNECTIONS must be a whole number from ${least} to 50 (or left unset, which is ${DEFAULT_DB_CONNECTIONS}). ${OTHER_CONNECTIONS} of them are for sign-in, client links, background work and joining, and people signed in need at least ${LEAST_FOR_PEOPLE}. On a server from an earlier version, sudo deploy/db-logins.sh --make raises that line in deploy/.env.`);
 }
 
 /**
@@ -52,10 +53,14 @@ export const MEMORY = {
   passwordThread: 140,
   /** Node itself, its health check (a second Node), and /tmp, which is held in memory. */
   apiRest: 120 + 45 + 16,
-  dbConnection: 50,
+  /** One of the people's connections, measured after 6,000 requests. The other logins' are in db-logins.ts. */
+  dbConnection: loginOf('people').megabytes,
   /** Shared buffers, three autovacuum workers, the backup and the server's own processes, and /dev/shm. */
   postgresRest: 128 + 3 * 64 + 100 + 64,
 };
+
+/** What this many connections may hold in PostgreSQL, each login's at its own size. */
+export const connectionsMegabytes = (total: number): number => DB_LOGINS.reduce((mb, l) => mb + connectionsOf(total, l.key) * l.megabytes, 0);
 
 const megabytes = (value: string | undefined): number | null => {
   const m = /^(\d+)([mg])b?$/i.exec(value?.trim() ?? '');
@@ -77,7 +82,7 @@ export function memoryWarnings(env: Record<string, string | undefined>, ceilingM
   }
   const postgres = megabytes(env.AXYON_POSTGRES_MEMORY);
   const connections = dbConnectionsFromEnv(env);
-  const needed = connections * MEMORY.dbConnection + MEMORY.postgresRest;
+  const needed = connectionsMegabytes(connections) + MEMORY.postgresRest;
   if (postgres !== null && needed > postgres) {
     warnings.push(`The database may use ${postgres} MB, but ${connections} connections can need ${needed}. Raise AXYON_POSTGRES_MEMORY or lower AXYON_DB_CONNECTIONS.`);
   }
@@ -196,6 +201,49 @@ function trustProxyRisk(trust: TrustProxy): string | null {
   return null;
 }
 
+/**
+ * Every login's address is there, readable, safe over the network, and signs in as the login it is for: one
+ * kind of work on another's login would undo the point of having them. What was written is never repeated.
+ */
+export function loginSettingsProblems(env: NodeJS.ProcessEnv): string[] {
+  const problems: string[] = [];
+  const missing = DB_LOGINS.filter((l) => !env[l.url]);
+  // DATABASE_URL there and nothing else: a server from before separate logins. Said once, with what to do.
+  if (missing.length === DB_LOGINS.length - 1 && env.DATABASE_URL) {
+    problems.push(`Only DATABASE_URL is set. Each kind of work has a database login of its own now: ${missing.map((l) => l.url).join(', ')} are missing. Run sudo deploy/gen-secrets.sh and sudo deploy/db-logins.sh --make, and use this version's deploy/docker-compose.yml (docs/DEPLOY.md, "Updating").`);
+  }
+  for (const l of DB_LOGINS) {
+    const value = env[l.url];
+    if (!value) {
+      if (problems.length === 0 || l.key === 'people' || missing.length !== DB_LOGINS.length - 1) problems.push(`${l.url} is not set. It must connect as ${l.login}, the database login for ${l.what} (docs/DEPLOY.md, "Database roles").`);
+      continue;
+    }
+    let parsed: URL | null = null;
+    try {
+      parsed = new URL(value);
+    } catch {
+      problems.push(`${l.url} is not a valid address (postgres://user:password@host:5432/database).`);
+    }
+    // The scheme is checked by databaseTlsProblem below, for the migrate job too.
+    if (parsed && !parsed.username) problems.push(`${l.url} names no user. It must connect as ${l.login}.`);
+    else if (parsed && usernameOf(parsed) !== l.login) problems.push(`${l.url} connects as another user. It must connect as ${l.login}, the login for ${l.what} and nothing else.`);
+    const tls = parsed ? databaseTlsProblem(l.url, value) : null;
+    if (tls) problems.push(tls);
+    const placeholder = placeholderProblem(l.url, value);
+    if (placeholder) problems.push(placeholder);
+  }
+  return problems;
+}
+
+/** The user in an address. Null where its %-escapes can't be read. */
+function usernameOf(u: URL): string | null {
+  try {
+    return decodeURIComponent(u.username);
+  } catch {
+    return null;
+  }
+}
+
 export interface EnvironmentCheck {
   problems: string[];
   /** Accepted, but to be logged loudly at every start. */
@@ -207,23 +255,7 @@ export function checkEnvironment(env: NodeJS.ProcessEnv): EnvironmentCheck {
   const problems: string[] = [];
   const warnings: string[] = [];
 
-  const dbUrl = env.DATABASE_URL;
-  if (!dbUrl) {
-    problems.push('DATABASE_URL is not set. It must connect as the API’s own login role (axyon_api), see docs/DEPLOY.md.');
-  } else {
-    let parsed: URL | null = null;
-    try {
-      parsed = new URL(dbUrl);
-    } catch {
-      problems.push('DATABASE_URL is not a valid address (postgres://user:password@host:5432/database).');
-    }
-    // The scheme is checked by databaseTlsProblem below, for the migrate job too.
-    if (parsed && !parsed.username) problems.push('DATABASE_URL names no user. It must connect as the API’s login role (axyon_api).');
-    const tls = parsed ? databaseTlsProblem('DATABASE_URL', dbUrl) : null;
-    if (tls) problems.push(tls);
-    const placeholder = placeholderProblem('DATABASE_URL', dbUrl);
-    if (placeholder) problems.push(placeholder);
-  }
+  problems.push(...loginSettingsProblems(env));
   // The owner's credentials belong to the migrate job only.
   if (env.MIGRATION_DATABASE_URL) {
     problems.push('MIGRATION_DATABASE_URL is set for the API. Give it only to the migrate job: the API must not hold the schema owner’s password.');
@@ -381,13 +413,14 @@ function powers(r: RoleRow): string[] {
 }
 
 /**
- * The login role in DATABASE_URL must be an ordinary NOINHERIT role that can switch to the six API
- * roles and to nothing else, with none of the powers that get round row-level security, and must own
- * nothing. The same goes for the six roles themselves. Run on a plain connection (no role switched).
+ * One of the API's logins must be an ordinary NOINHERIT role that can take the role (or roles) it is for and no
+ * other, with none of the powers that get round row-level security, and must own nothing. The same goes for the
+ * roles themselves. Run on that login's own plain connection (no role taken).
  */
-export async function databaseRoleProblems(sql: Queryable): Promise<string[]> {
+export async function databaseRoleProblems(sql: Queryable, login: DbLogin = loginOf('people')): Promise<string[]> {
   const problems: string[] = [];
-  const roles = [...API_ROLES];
+  const roles: string[] = [...login.roles];
+  const named = roles.join(' and ');
 
   const me = (await sql.query<RoleRow>(
     `select rolname, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolreplication from pg_roles where rolname = current_user`,
@@ -396,13 +429,13 @@ export async function databaseRoleProblems(sql: Queryable): Promise<string[]> {
   const who = me.rolname;
   if (me.rolsuper) {
     return [
-      `DATABASE_URL connects as ${who}, a superuser, which ignores row-level security and every other check. ` +
-        'The API must use its own login role (axyon_api): NOSUPERUSER, NOINHERIT, a member of ' +
-        `${roles.join(', ')} and nothing else. See docs/DEPLOY.md.`,
+      `${login.url} connects as ${who}, a superuser, which ignores row-level security and every other check. ` +
+        `It must use the login made for it (${login.login}): NOSUPERUSER, NOINHERIT, a member of ` +
+        `${named} and nothing else. See docs/DEPLOY.md.`,
     ];
   }
-  if (roles.includes(who as (typeof API_ROLES)[number])) {
-    return [`DATABASE_URL connects as ${who} itself. Use a separate login role (axyon_api) that is granted the six roles.`];
+  if ((API_ROLES as readonly string[]).includes(who)) {
+    return [`${login.url} connects as ${who} itself. Use the login made for it (${login.login}), which is granted ${named}.`];
   }
   const own = powers(me);
   if (own.length) problems.push(`The API’s login role ${who} has ${own.join(', ')}. It needs none: ALTER ROLE ${who} ${own.map((p) => `NO${p}`).join(' ')};`);
@@ -434,10 +467,10 @@ export async function databaseRoleProblems(sql: Queryable): Promise<string[]> {
     }
     const p = powers(m);
     if (p.length) problems.push(`Role ${m.name} has ${p.join(', ')}. It must have none: ALTER ROLE ${m.name} ${p.map((x) => `NO${x}`).join(' ')};`);
-    if (m.rolcanlogin) problems.push(`Role ${m.name} can log in. Only axyon_api may, then switch to it: ALTER ROLE ${m.name} NOLOGIN PASSWORD NULL;`);
+    if (m.rolcanlogin) problems.push(`Role ${m.name} can log in. Only the API’s logins may, then take it: ALTER ROLE ${m.name} NOLOGIN PASSWORD NULL;`);
   }
 
-  // Any other role the login role or the six could switch to (an owner, an administrator, pg_*).
+  // Any other role the login or its roles could switch to (another login's, an owner, an administrator, pg_*).
   const reach = (await sql.query<{ subject: string; via: string }>(
     `select s.rolname as subject, r.rolname as via
        from pg_roles s
@@ -448,6 +481,14 @@ export async function databaseRoleProblems(sql: Queryable): Promise<string[]> {
       order by 1, 2`,
     [roles],
   )).rows;
+  // The people's login, still able to do everything: a server from before separate logins, or one joined again.
+  if (login.key === 'people') {
+    const others = reach.filter((r) => r.subject === who && (API_ROLES as readonly string[]).includes(r.via)).map((r) => r.via);
+    if (others.length > 1) {
+      problems.push(`This server still has one login for everything: ${who} can also take ${others.join(', ')}. Stop the API and run sudo deploy/db-logins.sh --separate (docs/DEPLOY.md, "Updating").`);
+      reach.splice(0, reach.length, ...reach.filter((r) => !(r.subject === who && others.includes(r.via))));
+    }
+  }
   for (const r of reach) {
     if (r.via === 'pg_database_owner') {
       // Implicit: whoever owns the database is a member, and can't be revoked.
@@ -539,6 +580,47 @@ export async function databaseRoleProblems(sql: Queryable): Promise<string[]> {
 }
 
 /**
+ * Who else may take one of the API's roles? Asked from the roles' side, of the whole server: `databaseRoleProblems`
+ * looks at the logins the API uses, and would never see another. A membership counts when it can be used, by
+ * SET or by INHERIT: the administrator of a managed PostgreSQL, who made the roles, is listed in each with neither. A
+ * superuser may take every role, and is only named (`notes`). The same rule as deploy/postgres/check-logins.sql.
+ */
+export async function loginMemberProblems(sql: Queryable): Promise<{ problems: string[]; notes: string[] }> {
+  const allowed = new Map<string, string[]>(API_ROLES.map((r) => [r, DB_LOGINS.filter((l) => (l.roles as readonly string[]).includes(r)).map((l) => l.login)]));
+  for (const [role, members] of Object.entries(OTHER_MEMBERS)) allowed.set(role, [...members]);
+  // Nobody takes a login: that would be to take whatever it may.
+  for (const l of DB_LOGINS) allowed.set(l.login, []);
+  const { rows } = await sql.query<{ role: string; member: string; super: boolean }>(
+    `select distinct r.rolname::text as role, m.rolname::text as member, m.rolsuper as super
+       from pg_auth_members a join pg_roles r on r.oid = a.roleid join pg_roles m on m.oid = a.member
+      where r.rolname = any($1::text[]) and (a.set_option or a.inherit_option) order by 1, 2`,
+    [[...allowed.keys()]],
+  );
+  const supers = [...new Set(rows.filter((r) => r.super).map((r) => r.member))];
+  return {
+    problems: rows.filter((r) => !r.super && !allowed.get(r.role)!.includes(r.member))
+      // What the people's login may take too much of is said by databaseRoleProblems, with what to do.
+      .filter((r) => r.member !== loginOf('people').login)
+      .map((r) => `${r.member} can take ${r.role}, and only ${allowed.get(r.role)!.join(' and ') || 'the API itself'} may: REVOKE ${r.role} FROM ${r.member};`),
+    notes: supers.length ? [`Superusers that are members of Axyon’s roles (they may take any role in any case): ${supers.join(', ')}.`] : [],
+  };
+}
+
+/**
+ * All the logins must be in one database. Asked of each connection (its database, the server's address and when it
+ * started), not read from the settings: two names may lead to one server, and one name to two.
+ */
+export async function sameDatabaseProblems(each: readonly { key: LoginKey; sql: Queryable }[]): Promise<string[]> {
+  const where = new Map<string, string[]>();
+  for (const { key, sql } of each) {
+    const { rows } = await sql.query<{ w: string }>(`select concat_ws(' ', current_database(), host(inet_server_addr()), inet_server_port(), pg_postmaster_start_time()) as w`);
+    where.set(rows[0]!.w, [...(where.get(rows[0]!.w) ?? []), loginOf(key).url]);
+  }
+  if (where.size <= 1) return [];
+  return [`The database settings lead to ${where.size} different databases (${[...where.values()].map((v) => v.join(' and ')).join('; ')}). All of them must name the same one.`];
+}
+
+/**
  * Temporary tables. A session that can make one can put a table of its own in front of a real one
  * (pg_temp is searched first for tables), and the database's guards read tables by name: the roles'
  * grants, the approval limits. Several protections rest on the app's roles having no TEMP right, and
@@ -561,6 +643,27 @@ export async function temporaryTableProblems(sql: Queryable, roles: readonly str
       `and get round the database’s rules. Take the right away, as deploy/postgres/bootstrap.sql does: REVOKE ALL ON DATABASE ${db} FROM PUBLIC; ` +
       `(and REVOKE TEMPORARY ON DATABASE ${db} FROM any role named here that was given it directly).`,
   ];
+}
+
+/** Every check of the logins, each on its own connection, then of the whole server. What several find is said once. */
+export async function loginProblems(each: readonly { key: LoginKey; sql: Queryable }[], env: Record<string, string | undefined>): Promise<{ problems: string[]; notes: string[] }> {
+  const said = new Set<string>();
+  for (const { key, sql } of each) {
+    const login = loginOf(key);
+    try {
+      for (const p of [...(await databaseRoleProblems(sql, login)), ...(await temporaryTableProblems(sql, login.roles))]) said.add(p);
+    } catch (err) {
+      // It can't sign in, most often. PostgreSQL's own words name the login and never the password.
+      said.add(`Could not check ${describeDatabaseUrl(env[login.url] ?? '')} (${login.url}): ${(err as Error).message}`);
+    }
+  }
+  if (said.size) return { problems: [...said], notes: [] };
+  try {
+    const members = await loginMemberProblems(each[0]!.sql);
+    return { problems: [...members.problems, ...(await sameDatabaseProblems(each))], notes: members.notes };
+  } catch (err) {
+    return { problems: [`Could not check who may take the API’s roles: ${(err as Error).message}`], notes: [] };
+  }
 }
 
 // ---------------------------------------------------------------- the schema

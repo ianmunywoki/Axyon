@@ -4126,3 +4126,64 @@ The fix check at `4018f35` cleared it for merge, with four new Lows. All are clo
 - The memory watch needs Node 22.16 or later (the container runs 26); without it, only the heap, the size and the time are limited.
 - A WebP logo doesn't print on a PDF (the name does). Bold or linked words inside a paragraph. Other scripts.
 - By plain SQL as the app's role, a person could store words that differ from their PDF. They could upload any PDF anyway; DOC-3's check above closes it for signing.
+
+## 2026-12-26 · Separate database logins (L9, part DL-1)
+
+A go-live requirement since "Wave 1 joined". The API had one database login that could take every role, so one fault in SQL anywhere reached everything: password hashes, the worker, a payment provider's work. Now each kind of work has a login of its own. Migration `db_logins`; plan reviewed before any code (8 musts, all closed; the shoulds taken, but for a login of their own for rules).
+
+### The logins
+
+| Login | Takes | Does | Can't |
+| --- | --- | --- | --- |
+| `axyon_api` | `axyon_app` | The requests of people signed in | Read a hash or a session, act as the worker, do anything with no person named |
+| `axyon_system_api` | `axyon_app` | Background jobs inside a company; what payment providers tell us | Be a person |
+| `axyon_auth_api` | `axyon_auth` | Sign-in, and every request's session | Read a company's records |
+| `axyon_public_api` | `axyon_public` | Client links | Read a table |
+| `axyon_worker_api` | `axyon_worker`, `axyon_rules` | Claiming jobs; companies' own rules | Take `axyon_app` |
+| `axyon_joining_api` | `axyon_provisioner` | Joining, and the set-up command | Post, or read records |
+
+`axyon_backup` is new too: the nightly backup reads everything as it and can change nothing. It has no password and works on the container's socket only.
+
+### Decided while building
+
+- **One list, `packages/api/src/db-logins.ts`.** The pools, the start-up checks, the SQL, the scripts, the compose file and the guide are held to it by tests. A later part that brings a role adds a row there.
+- **`db.ts` picks the login** from the role asked for, and for `axyon_app` from whether a person is given. Nothing under `services/` changed.
+- **The database holds the line between people and system work.** `app_company_id()` answers nothing on a people's login with no person set, and `app_user_id()` answers nothing on the system login. Every policy asks the first, so no guard had to change. It asks what a login *may take*, not its name: a login nobody named does no system work either.
+- **On a server with one login the migration changes nothing**, so it can go in first, stay after going back, and leave the embedded database and the tests' superuser as they were.
+- **Nothing falls back to one login on a server.** If one login fails, or can take more than its role, or anyone else can take it, the API refuses to start and names the command. In development and tests, `DATABASE_URL` alone still works, and `npm run dev:api` needs nothing new.
+- **`backup.sh` asks the same question every night**, because an older `bootstrap.sql` run by mistake would join the logins again without a word.
+- **No password reaches the database's log.** `alter role … password` was logged whole when it failed; `rotate-db-password.sh` had that fault. Both scripts switch that logging off first, and a test reads a real server's log.
+- **SQL goes to the container on standard input**, never as a path inside it: a file bound into a container stays the old one when git replaces it.
+- **`gen-secrets.sh` adds password lines that a file from an earlier version lacks.** It said "every secret had a value" before. A missing `AXYON_SECRET_KEY` line stops it.
+- **15 connections in place of 10**, shared out so that slow reports can't stop sign-in. The database's ceiling stays 1,024 MB (994 used at most, 30 spare).
+- **The grants of `axyon_rules` in 0065 and of `axyon_worker` in 0027 are superseded**: their headers say `axyon_api` takes those roles. It no longer does.
+- **What goes into SQL text is fixed in the code**, but for nine places, each listed with its reason in `sql-text.test.ts`. The test follows a value through helpers to every caller, and fails on a new one. We had counted 231 lines that put something into SQL text; read that way, all but the nine are constants, and the nine come from closed lists or our own migration files.
+
+### What a stolen login still reaches
+
+- **People's**: any person and any company, by naming them (DL-2, below). A made-up person is enough to read.
+- **Sign-in's**: a session for anyone, the owner included. Little code reaches it, all of it fixed text.
+- **The system's**: system work in any company.
+- **Code run inside the API's container** has every password and `AXYON_SECRET_KEY`. Separate logins don't help there.
+
+### Tests
+
+New: `db-logins.test.ts` (13), `sql-text.test.ts` (2), and on a real PostgreSQL server of their own, with the real scripts: `db-logins.race.test.ts` (12), `db-logins-work.race.test.ts` (5: every kind of work with one connection for each login), `db-logins-upgrade.race.test.ts` (8: the update there and back, backup and restore). Changed: the deploy, memory, scripts and start-up tests, and the two functions' lines in the table guards' register. By hand: the compiled server started on six logins, and refused one login for everything, a missing setting and shut logins, with no password in its output.
+
+### For Ian to confirm
+
+- **DL-2: SQL on `axyon_api` can name any person, the owner included.** The security review calls it Medium for RADD alone, and it **blocks a second company**. It needs a fault nobody knows of. May RADD go live on that footing, in writing? Recommended: yes, with DL-2 before a second company, open sign-up, or access for people outside RADD on that login.
+
+### Not verified
+
+- **PostgreSQL 17**: everything above ran on 16 here. The full check runs it on 17.
+- **Docker**: the compose file, the image, and the update and going back on a server. The scripts ran with a stand-in for `docker` that passes each command to a real PostgreSQL. The guide's go-live list asks for one rehearsal with Docker.
+- **Memory**: 3,000 requests measured less than each login's allowance (people's 15 MB of 50). The system login's connections were not measured, and the allowances stay as assumed until the server's first week.
+
+### Still to do
+
+- **DL-2**, a part of its own.
+- **A login of their own for rules**, before a second company. The part that brings 0066 adds a test, `a_rule_runs_end_to_end_on_separate_logins`.
+- **Reports, agents and the portal** each add a row to `db-logins.ts`, a password and a line in the SQL lists, and drop their own grant to `axyon_api`. With all three: 23 connections, about 1,305 MB, so `AXYON_POSTGRES_MEMORY=1408m` (not the 1,280 noted for the portal).
+- **A worker container of its own**, so that its login is away from code that strangers reach. About 300 MB more.
+- **Split joining from creating a company** before open sign-up: both use `axyon_provisioner`.

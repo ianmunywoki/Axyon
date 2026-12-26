@@ -33,6 +33,7 @@ import { registerProjectRoutes } from './routes/projects.js';
 import { registerRecurringAndMonthEnd } from './routes/recurring-month-end.js';
 import { registerConnectionRoutes } from './routes/connections.js';
 import { registerContactRoutes } from './routes/contacts.js';
+import { EVERY_LOGIN } from './db-logins.js';
 import { registerDeskRoutes } from './routes/desk.js';
 import { registerDeskKnowledgeRoutes } from './routes/desk-knowledge.js';
 import { registerAttachmentRoutes } from './routes/attachments.js';
@@ -338,11 +339,12 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   // ------------------------------------------------------------------ public
 
   app.get('/health', async () => ({ ok: true }));
-  // Ready: the database answers within 2 seconds, as the least-privileged role. Not under /v1, so
+  // Ready: the database answers within 2 seconds, on every login the API uses. (A wrong password on one would
+  // otherwise show only as email and eTIMS quietly stopping.) Not under /v1, so
   // the web server never passes it on: only the container's own health check reaches it.
   app.get('/ready', async (_req, reply) => {
     const ok = await Promise.race([
-      deps.db.run('axyon_public', {}, async (sql) => (await sql.query('select 1 as up')).rows.length === 1).catch(() => false),
+      Promise.all(EVERY_LOGIN.map(([role, ctx]) => deps.db.run(role, ctx, async (sql) => (await sql.query('select 1 as up')).rows.length === 1))).then((all) => all.every(Boolean)).catch(() => false),
       new Promise<false>((resolve) => setTimeout(() => resolve(false), 2000).unref()),
     ]);
     return reply.status(ok ? 200 : 503).send({ ok });

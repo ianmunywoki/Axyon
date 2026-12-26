@@ -4,9 +4,11 @@
 #   sudo deploy/gen-secrets.sh
 #
 # - Creates deploy/.env from deploy/.env.example if there is none: mode 600, readable by root only.
-# - Fills POSTGRES_PASSWORD, AXYON_OWNER_DB_PASSWORD and AXYON_API_DB_PASSWORD (32 random bytes, hex)
-#   and AXYON_SECRET_KEY (32 random bytes, base64) wherever they are empty. A value already there is
-#   never changed: data sealed with AXYON_SECRET_KEY can't be opened with another one.
+# - Fills POSTGRES_PASSWORD, AXYON_OWNER_DB_PASSWORD and the password of each of the API's database logins
+#   (32 random bytes, hex) and AXYON_SECRET_KEY (32 random bytes, base64) wherever they are empty. A line
+#   that is missing, in a deploy/.env from an earlier version, is added first. A value already there is
+#   never changed: data sealed with AXYON_SECRET_KEY can't be opened with another one. (So a missing
+#   AXYON_SECRET_KEY line is never added to a file that is already there: it stops and says so.)
 # - Leaves AXYON_DEPLOYMENT, AXYON_OWNER_EMAIL and AXYON_ALLOWED_EMAIL_DOMAINS as they are: they are
 #   not secrets, and they are the operator's to fill in (step 5). It says which are still empty.
 # - Creates the backup signing key (Ed25519) if there is none, at BACKUP_SIGNING_KEY (default
@@ -33,6 +35,10 @@ die() {
 if [[ $EUID -ne 0 && -z "${AXYON_ENV_FILE:-}" ]]; then die "run it as root: sudo deploy/gen-secrets.sh"; fi
 [[ -r "$example" ]] || die "cannot read $example."
 
+# The passwords made here. AXYON_SECRET_KEY is apart: losing it loses what it sealed.
+passwords=(POSTGRES_PASSWORD AXYON_OWNER_DB_PASSWORD AXYON_API_DB_PASSWORD AXYON_SYSTEM_DB_PASSWORD AXYON_AUTH_DB_PASSWORD
+  AXYON_PUBLIC_DB_PASSWORD AXYON_WORKER_DB_PASSWORD AXYON_JOINING_DB_PASSWORD)
+
 hex32() { od -An -v -tx1 -N32 /dev/urandom | tr -d ' \n'; }
 b64_32() { head -c 32 /dev/urandom | base64 -w 0; }
 
@@ -42,15 +48,30 @@ if [[ ! -e "$env_file" ]]; then
 fi
 chmod 600 "$env_file"
 
+# A file from an earlier version has no line for what came since.
+has_line() {
+  local line
+  while IFS= read -r line || [[ -n "$line" ]]; do [[ "$line" == "$1="* ]] && return 0; done <"$env_file"
+  return 1
+}
+has_line AXYON_SECRET_KEY || die "$env_file has no AXYON_SECRET_KEY line. If this server has data, put its own key back from the offline vault: a new one can't open what the old one sealed. Nothing was changed."
+[[ -z "$(tail -c 1 "$env_file")" ]] || printf '\n' >>"$env_file"
+for key in "${passwords[@]}"; do
+  has_line "$key" || printf '%s=\n' "$key" >>"$env_file"
+done
+
 made=()
 tmp=$(mktemp "$env_file.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 while IFS= read -r line || [[ -n "$line" ]]; do
   value=''
-  case "$line" in
-    POSTGRES_PASSWORD= | AXYON_OWNER_DB_PASSWORD= | AXYON_API_DB_PASSWORD=) value=$(hex32) ;;
-    AXYON_SECRET_KEY=) value=$(b64_32) ;;
-  esac
+  if [[ "$line" == AXYON_SECRET_KEY= ]]; then
+    value=$(b64_32)
+  else
+    for key in "${passwords[@]}"; do
+      if [[ "$line" == "$key=" ]]; then value=$(hex32); fi
+    done
+  fi
   if [[ -n "$value" ]]; then
     # A random value always has this length; anything else means a tool failed.
     want=64
@@ -71,7 +92,7 @@ if ((${#made[@]})); then
 else
   printf 'Every secret already had a value; nothing was changed.\n'
 fi
-for key in POSTGRES_PASSWORD AXYON_OWNER_DB_PASSWORD AXYON_API_DB_PASSWORD AXYON_SECRET_KEY; do
+for key in "${passwords[@]}" AXYON_SECRET_KEY; do
   while IFS= read -r line; do
     [[ "$line" == "$key=" ]] && die "$key is still empty in $env_file (is its line missing or changed?)."
   done <"$env_file"

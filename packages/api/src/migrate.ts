@@ -1,5 +1,6 @@
 import pg from 'pg';
 import { applyMigrations, loadMigrations, MigrationRefused, planMigrations, planProblems, readApplied, type MigrationClient, type MigrationFile } from './migrator.js';
+import { DB_LOGINS } from './db-logins.js';
 import { databaseTlsProblem, describeDatabaseUrl, placeholderProblem } from './startup.js';
 
 /**
@@ -9,7 +10,7 @@ import { databaseTlsProblem, describeDatabaseUrl, placeholderProblem } from './s
  *   node packages/api/dist/migrate.js --check    change nothing; exit 1 if anything is pending or wrong
  *
  *   MIGRATION_DATABASE_URL     the role that owns the schema (axyon_owner), never the API's login role.
- *                              --check may use DATABASE_URL (the API's role) instead.
+ *                              --check may use AXYON_AUTH_DATABASE_URL (the login that may read the list) instead.
  *   MIGRATION_LOCK_TIMEOUT_MS  how long one migration may wait for a table lock (default 30000), so a
  *                              migration never queues behind a long request and stalls the API.
  *
@@ -30,19 +31,19 @@ if (unknownArgs.length) fail([`Unknown option ${unknownArgs.join(' ')}. Use no o
 const migrationUrl = process.env.MIGRATION_DATABASE_URL || undefined;
 const url =
   migrationUrl ??
-  (check ? process.env.DATABASE_URL || undefined : undefined) ??
+  (check ? process.env.AXYON_AUTH_DATABASE_URL || process.env.DATABASE_URL || undefined : undefined) ??
   fail([
     check
-      ? 'Set MIGRATION_DATABASE_URL (the schema owner) or DATABASE_URL (the API’s role) to check the schema.'
+      ? 'Set MIGRATION_DATABASE_URL (the schema owner) or AXYON_AUTH_DATABASE_URL (the API’s sign-in login) to check the schema.'
       : 'MIGRATION_DATABASE_URL is not set. It must connect as the role that owns the schema (axyon_owner), not the API’s login role.',
   ]);
-const urlName = migrationUrl ? 'MIGRATION_DATABASE_URL' : 'DATABASE_URL';
+const urlName = migrationUrl ? 'MIGRATION_DATABASE_URL' : process.env.AXYON_AUTH_DATABASE_URL ? 'AXYON_AUTH_DATABASE_URL' : 'DATABASE_URL';
 const placeholder = placeholderProblem(urlName, url);
 if (placeholder) fail([placeholder]);
 const tls = databaseTlsProblem(urlName, url);
 if (tls) fail([tls]);
-if (!check && process.env.DATABASE_URL && sameLogin(process.env.DATABASE_URL, url)) {
-  fail(['MIGRATION_DATABASE_URL and DATABASE_URL use the same login. Migrations run as the schema owner; the API never does.']);
+for (const l of check ? [] : DB_LOGINS) if (process.env[l.url] && sameLogin(process.env[l.url]!, url)) {
+  fail([`MIGRATION_DATABASE_URL and ${l.url} use the same login. Migrations run as the schema owner; the API never does.`]);
 }
 
 const lockTimeoutMs = Number(process.env.MIGRATION_LOCK_TIMEOUT_MS ?? 30_000);

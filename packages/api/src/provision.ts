@@ -1,15 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import pg from 'pg';
 import { pgDatabase, pgliteDatabase, type Database } from './db.js';
+import { DEFAULT_DB_CONNECTIONS } from './db-logins.js';
+import { openPools } from './db-pools.js';
 import { NOT_A_TERMINAL, runProvision, terminalIo } from './provision-run.js';
 import { DEFAULT_PARAMS } from './security/password.js';
-import { deploymentSettingsProblems, startupChecksApply } from './startup.js';
+import { deploymentSettingsProblems, loginSettingsProblems, startupChecksApply } from './startup.js';
 import { ConfigError, tenancyFromEnv, type Tenancy } from './tenancy.js';
 
 /**
  * One-off set-up of a private deployment: creates its one company and the owner's account.
  *
- *   npm run provision        on the server, against DATABASE_URL (the same login role as the API)
+ *   npm run provision        on the server, with the API's own settings (it uses the login in
+ *                            AXYON_JOINING_DATABASE_URL)
  *   npm run dev:provision    on your computer, against the development database in .axyon-dev/
  *                            (stop dev:api first: the local database allows one process)
  *
@@ -62,13 +64,17 @@ if (dev) {
   db = pgliteDatabase(dev.pg);
   close = () => dev.pg.close();
 } else {
-  if (!process.env.DATABASE_URL) {
-    console.error('DATABASE_URL is not set. Run this on the server with the same settings as the API.');
+  const missing = startupChecksApply(process.env) ? loginSettingsProblems(process.env) : process.env.DATABASE_URL ? [] : ['DATABASE_URL is not set.'];
+  if (missing.length) {
+    for (const p of missing) console.error(p);
+    console.error('Run this on the server with the same settings as the API. Nothing was changed.');
     process.exit(1);
   }
-  const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
-  db = pgDatabase(pool);
-  close = () => pool.end();
+  // It creates a company (axyon_joining_api) and nothing else: no other login is opened, because a pool connects
+  // only when it is first needed.
+  const opened = openPools(process.env, DEFAULT_DB_CONNECTIONS, { together: !startupChecksApply(process.env) });
+  db = pgDatabase(opened.pools);
+  close = opened.end;
 }
 
 let code = 1;
@@ -76,7 +82,7 @@ try {
   code = await runProvision(io, { db, now: () => new Date(), newId: randomUUID, passwordParams: DEFAULT_PARAMS, tenancy });
 } catch (err) {
   // Never print the error itself: it could carry connection details.
-  console.error('Set-up failed and nothing was changed. Check DATABASE_URL and that the migrations are applied.', err instanceof Error ? `(${err.name})` : '');
+  console.error('Set-up failed and nothing was changed. Check the database settings and that the migrations are applied.', err instanceof Error ? `(${err.name})` : '');
 } finally {
   io.close();
   await close().catch(() => undefined);

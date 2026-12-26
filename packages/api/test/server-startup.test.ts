@@ -3,6 +3,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { migrations } from '@axyon/db';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { pgliteDatabase } from '../src/db.js';
+import { DB_LOGINS } from '../src/db-logins.js';
 import { defaultDeps } from '../src/deps.js';
 import { SecretBox } from '../src/security/crypto.js';
 import { provisionCompany } from '../src/services/onboarding.js';
@@ -27,7 +28,7 @@ vi.mock('pg', () => {
     async connect() {
       const db = state.db;
       if (!db) throw new Error('no database');
-      return { query: (text: string, params?: unknown[]) => db.query(text, params), release() {} };
+      return { on() {}, off() {}, query: (text: string, params?: unknown[]) => db.query(text, params), release() {} };
     }
   }
   return { default: { Pool } };
@@ -46,7 +47,7 @@ class Exit extends Error {
   }
 }
 
-const SETTINGS = ['AXYON_DEPLOYMENT', 'AXYON_OWNER_EMAIL', 'AXYON_ALLOWED_EMAIL_DOMAINS', 'DATABASE_URL', 'AXYON_SECRET_KEY', 'NODE_ENV', 'PORT', 'AXYON_TRUST_PROXY', 'AXYON_DB_CONNECTIONS', 'AXYON_PASSWORD_THREADS'];
+const SETTINGS = ['AXYON_DEPLOYMENT', 'AXYON_OWNER_EMAIL', 'AXYON_ALLOWED_EMAIL_DOMAINS', ...DB_LOGINS.map((l) => l.url), 'AXYON_SECRET_KEY', 'NODE_ENV', 'PORT', 'AXYON_TRUST_PROXY', 'AXYON_DB_CONNECTIONS', 'AXYON_PASSWORD_THREADS'];
 const saved: Record<string, string | undefined> = {};
 let errors: string[] = [];
 let privateDb: PGlite;
@@ -128,14 +129,14 @@ describe('server.ts refuses to start', () => {
 
   it('with a number of database connections it cannot use, and otherwise opens as many as it says', async () => {
     state.db = openDb;
-    for (const bad of ['1', '0', '51', '-5', '10.5', 'ten']) {
+    for (const bad of ['1', '0', '12', '51', '-5', '15.5', 'ten']) {
       const r = await server({ AXYON_DEPLOYMENT: 'open', AXYON_DB_CONNECTIONS: bad });
       expect(r.code).toBe(1);
-      expect(r.printed).toContain('AXYON_DB_CONNECTIONS must be a whole number from 2 to 50');
+      expect(r.printed).toContain('AXYON_DB_CONNECTIONS must be a whole number from 13 to 50');
     }
     expect(state.pools).toBe(0);
     state.db = privateDb; // stops after the pool is made, so nothing is left listening
-    for (const [set, max] of [[undefined, 10], ['', 10], ['25', 25]] as const) {
+    for (const [set, max] of [[undefined, 15], ['', 15], ['25', 25]] as const) {
       await server({ AXYON_DEPLOYMENT: 'open', ...(set === undefined ? {} : { AXYON_DB_CONNECTIONS: set }) });
       expect(state.max).toBe(max);
     }

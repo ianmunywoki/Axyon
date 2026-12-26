@@ -109,10 +109,10 @@ dump() {
   if [[ -n "$db_url" ]]; then
     pg_dump --format=custom --no-password --dbname="$db_url"
   else
-    # The bundled Postgres: pg_dump inside its container (same version as the server), as the
-    # administrator over the local socket, so no password is needed or shown.
+    # The bundled Postgres: pg_dump inside its container (same version as the server), over the local
+    # socket, so no password is needed or shown. As axyon_backup, which may read everything and write nothing.
     docker compose -f "$here/docker-compose.yml" exec -T postgres \
-      pg_dump --username=postgres --dbname=axyon --format=custom --no-password
+      pg_dump --username=axyon_backup --dbname=axyon --format=custom --no-password
   fi
 }
 query() {
@@ -120,7 +120,15 @@ query() {
     psql --no-psqlrc --no-password --tuples-only --no-align -v ON_ERROR_STOP=1 --dbname="$db_url" -c "$1"
   else
     docker compose -f "$here/docker-compose.yml" exec -T postgres \
-      psql --username=postgres --dbname=axyon --no-psqlrc --no-password --tuples-only --no-align -v ON_ERROR_STOP=1 -c "$1"
+      psql --username=axyon_backup --dbname=axyon --no-psqlrc --no-password --tuples-only --no-align -v ON_ERROR_STOP=1 -c "$1"
+  fi
+}
+login_faults() {
+  if [[ -n "$db_url" ]]; then
+    psql --no-psqlrc --no-password --tuples-only --no-align -v ON_ERROR_STOP=1 --dbname="$db_url" <"$here/postgres/check-logins.sql"
+  else
+    docker compose -f "$here/docker-compose.yml" exec -T postgres \
+      psql --username=axyon_backup --dbname=axyon --no-psqlrc --no-password --tuples-only --no-align -v ON_ERROR_STOP=1 <"$here/postgres/check-logins.sql"
   fi
 }
 
@@ -224,6 +232,15 @@ if [[ "$sub" == manual ]]; then
 else
   prune daily "$keep_daily" day_of
   prune weekly "$keep_weekly" week_of
+fi
+
+# Every night, the same question as deploy/db-logins.sh --check: may each database login take its own role and no
+# other? An older bootstrap.sql run by mistake would join them again, and nothing else would say so before the API is
+# next started. The backup is good and stays; the run fails, so that a person is told. (Not with --manual, which is
+# run in the middle of an update.)
+if ! $manual; then
+  loose=$(login_faults) || die "the backup is kept ($final), but the database logins could not be checked."
+  [[ -z "$loose" ]] || die "the backup is kept ($final), but a database login may take more or less than its role: $(tr '\n' ' ' <<<"$loose")See docs/DEPLOY.md, \"Database roles\"."
 fi
 
 date -u +%s >"$dir/last-success"
