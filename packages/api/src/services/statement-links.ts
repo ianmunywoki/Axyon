@@ -16,7 +16,7 @@ import { payLines, showAtBank } from './statement-payments.js';
 // with what the engine thinks of it kept beside it as ids and codes.
 
 /** Links written in one transaction, so that a long statement never holds the company's other work for long. */
-const LINKS = 50;
+const LINKS = 20;
 /** Days either side of the lines that the engine is shown of the books. */
 const AROUND = 60;
 

@@ -4238,7 +4238,8 @@ The second of five parts. Migration `statement_links`. Axyon now matches a line 
 - **Money in waits as a payment only when the engine sees nothing in it**: no entry, payout, transfer between our own accounts, or money going back, at any level. Part A asked about the same amount alone.
 - **Axyon's links don't hold a withdrawal up.** What they pointed at was in the books without them. A person's match still does.
 - **`statement_suggestions` is a cache.** It holds ids, levels and reason codes, and none of the bank's words. No act reads it, and it is written afresh at each look. Names are joined as the page is read, with the reader's own rights.
-- **No separate thread for the engine.** SPEED
+- **No separate thread for the engine.** 5,000 open lines against 5,000 entries took it 0.9 seconds on our test machine. The API runs in the same process and answers nobody for that moment. A shop's account has a few hundred lines. Beyond that size, it goes to a thread as the PDFs did.
+- **Links are written 20 at a time.** Each took about 75 ms in the test database at that size, and the company's other postings wait while a batch is written. A first long statement therefore takes minutes in the background, and the look after it carries on where a stopped one ended.
 - **A look isn't asked for by every posting.** It comes after an import, a match or its end, "Look again", and every hour.
 
 ### Functions written again
@@ -4247,7 +4248,9 @@ Whole copies of part A's, each held to its original by a test: `guard_statement_
 
 ### Tests
 
-New: `statement-links.test.ts` (41), one more race in `matches.race.test.ts`, and the matches made before the upgrade in `upgrade-matches.test.ts`. MUTANTS
+New: `statement-links.test.ts` (60), one more race in `matches.race.test.ts`, and the matches made before the upgrade in `upgrade-matches.test.ts`.
+
+Each of 36 rules in the migration was taken out in turn. At first 18 went unnoticed, because the engine or the page refused first. 20 tests now ask the database alone, and 33 are noticed. The other three are second locks that nothing can reach: a payout's amount is never below zero, one that isn't booked has no entry, and one paid into another account has no entry on this one.
 
 ### For Ian to confirm
 
@@ -4256,6 +4259,7 @@ New: `statement-links.test.ts` (41), one more race in `matches.race.test.ts`, an
 
 ### Not verified
 
+- The pages, the dialog, the Home item, and part A's "Take it off this list" and "It's a different payment" were looked at in Chrome at 1440 and 390 wide, with the sample data, light and dark for the pages. No real phone, and no other browser.
 - **No real bank or M-Pesa file.** How each bank writes its reference is a guess, so how often Axyon links by itself is not known.
 - Refunds (0064) and payments of pay runs and claims are not linked by reference. A person matches those.
 

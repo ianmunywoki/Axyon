@@ -46,7 +46,7 @@ export interface MoveRow {
   receipt_id: string | null; receipt: string | null; invoices: string | null; client: string | null; bill_id: string | null; bill: string | null; supplier: string | null; claim: string | null; run_id: string | null; run: string | null; reference: string | null;
 }
 const WHAT: Record<string, string> = {
-  bill_payment: 'A bill payment', payroll: 'A payroll payment', expense_claim: 'A claim paid', transfer: 'Petty cash topped up', settlement: 'A Paystack payout', journal: 'A journal', asset: 'An asset sold', refund: 'A refund',
+  bill_payment: 'A bill payment', payroll: 'A payroll payment', expense_claim: 'An expense claim', transfer: 'A petty cash top-up', settlement: 'A Paystack payout', journal: 'A journal', asset: 'An asset sold', refund: 'A refund',
   bank_charge: 'A bank charge', other_receipt: 'A transfer from this account', receipt: 'A payment',
 };
 /** Who may read what an entry of each kind says: whoever may open the thing it records. */

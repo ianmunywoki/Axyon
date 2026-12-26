@@ -17,7 +17,7 @@
 -- guard_statement_match_side, assert_statement_match, statement_withdrawal. (test/statement-links.test.ts holds
 -- each to its original but for the lines it names.)
 --
--- Forward-safe: a wider list of ways a match comes about, one new table, one index. No temporary tables.
+-- Forward-safe: a wider list of ways a match comes about, one new table, two indexes. No temporary tables.
 
 begin;
 
@@ -124,6 +124,7 @@ begin
   return query select found_one.a, found_one.e, found_one.ln;
 end $$;
 create index bill_payments_by_reference on bill_payments (company_id, upper(regexp_replace(reference, '[^A-Za-z0-9]', '', 'g'))) where reference is not null;
+create index petty_cash_topups_by_reference on petty_cash_topups (company_id, upper(regexp_replace(reference, '[^A-Za-z0-9]', '', 'g')));
 
 -- ------------------------------------------------------------------- 0068's, whole, with what changes
 

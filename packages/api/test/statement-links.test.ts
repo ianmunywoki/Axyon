@@ -247,6 +247,77 @@ describe('by SQL', () => {
     expect(after).toEqual([]);
   });
 
+  // Each row proves its link first; then one thing changes, written past every other guard, and the proof is gone.
+  describe('proves nothing once', () => {
+    type Set = { a: Acct; l: string; e: string | null; arrival: string | null };
+    const change = (sql: string, params: unknown[]) => plainly(() => kit.pg.query(sql, params));
+    let k = 0;
+    const code = () => `FTONLY${String(++k).padStart(4, '0')}`;
+    /** A payment in the books, held by this reference. */
+    async function arrived(a: Acct, amount: number, ref: string, scope: string): Promise<string> {
+      const id = randomUUID();
+      await plainly(async () => {
+        await kit.pg.query(`insert into arrivals (id, company_id, money_account_id, amount_minor, arrived_on, state, origin, confirmed_at) values ($1, $2, $3, $4, $5, 'confirmed', 'hand', now())`, [id, co.companyId, a.id, amount, D]);
+        await kit.pg.query(`insert into arrival_refs (company_id, arrival_id, scope, reference, kind) values ($1, $2, $3, $4, 'typed')`, [co.companyId, id, scope, ref]);
+      });
+      return id;
+    }
+    const byBill = (kind: 'bank' | 'mpesa' = 'bank', lineDay = D) => async (): Promise<Set> => {
+      const [a, c] = [await account(kind), code()];
+      return { a, e: await paid(a.ledger, 20_000 + k, c), l: await line(a.id, -20_000 - k, lineDay, { bankId: c }), arrival: null };
+    };
+    const byPayment = (kind: 'bank' | 'mpesa' = 'bank') => async (): Promise<Set> => {
+      const [a, c] = [await account(kind), code()];
+      return { a, e: null, arrival: await arrived(a, 30_000 + k, c, kind === 'bank' ? `bank:${a.id}` : kind), l: await line(a.id, 30_000 + k, D, { bankId: c }) };
+    };
+    const byPayout = async (): Promise<Set> => {
+      const a = await account();
+      return { a, e: await payout(a, 600_000 + ++k), l: await line(a.id, 600_000 + k, D, { description: 'PAYSTACK' }), arrival: null };
+    };
+    /** Another match: of this line, or of the same thing in the books. */
+    const matched = async (s: Set, l: string, e: string) => {
+      const id = randomUUID();
+      await change(`insert into statement_matches (id, company_id, money_account_id, door, made_by) values ($1, $2, $3, 'person', $4)`, [id, co.companyId, s.a.id, co.userId]);
+      await change(`insert into statement_match_lines (match_id, company_id, money_account_id, statement_line_id) values ($1, $2, $3, $4)`, [id, co.companyId, s.a.id, l]);
+      await change(`insert into statement_match_moves (match_id, company_id, money_account_id, journal_entry_id, line_no) values ($1, $2, $3, $4, 1)`, [id, co.companyId, s.a.id, e]);
+    };
+
+    it.each<[string, 'reference' | 'payout', () => Promise<Set>, (s: Set) => Promise<unknown>]>([
+      ['the account is in dollars', 'reference', byBill(), (s) => change(`update money_accounts set currency = 'USD' where id = $1`, [s.a.id])],
+      ['the account is Paystack’s own', 'reference', byBill(), (s) => change(`update money_accounts set kind = 'paystack' where id = $1`, [s.a.id])],
+      ['the statement was withdrawn', 'reference', byBill(), (s) => change(`update statement_lines set state = 'withdrawn' where id = $1`, [s.l])],
+      ['the line is matched to something else', 'reference', byBill(), async (s) => matched(s, s.l, await entry(s.a.ledger, -5))],
+      ['what it proves is matched to another line', 'reference', byBill(), async (s) => matched(s, await line(s.a.id, -7), s.e!)],
+      ['what the payer types holds it, and not the bank’s own id', 'reference', byBill('mpesa'), (s) => change(`update statement_lines set reference = bank_id, bank_id = null where id = $1`, [s.l])],
+      ['the payment was set aside', 'reference', byPayment(), (s) => change(`update arrivals set state = 'set_aside', set_aside_reason = 'test_payment', set_aside_by = $2, set_aside_at = now() where id = $1`, [s.arrival, co.userId])],
+      ['the payment let the reference go', 'reference', byPayment(), (s) => change(`update arrival_refs set released_at = now() where arrival_id = $1`, [s.arrival])],
+      ['the reference is another bank’s', 'reference', byPayment(), async (s) => change(`update arrival_refs set scope = $2 where arrival_id = $1`, [s.arrival, `bank:${(await account()).id}`])],
+      ['the payment is on another account', 'reference', byPayment('mpesa'), async (s) => change(`update arrivals set money_account_id = $2 where id = $1`, [s.arrival, (await account('mpesa')).id])],
+      ['the payment was made from a line itself', 'reference', byPayment(), (s) => change(`update arrivals set origin = 'statement' where id = $1`, [s.arrival])],
+      ['they are over 31 days apart', 'reference', byBill('mpesa', '2026-11-04'), (s) => change(`update statement_lines set line_date = '2026-11-03' where id = $1`, [s.l])],
+      ['the payout is on its way', 'payout', byPayout, (s) => change(`update provider_settlements set state = 'pending', booked_at = null, journal_entry_id = null where journal_entry_id = $1`, [s.e])],
+      ['the payout was put in the books for another amount', 'payout', byPayout, (s) => change(`update journal_lines set debit_minor = debit_minor + 1 where entry_id = $1 and line_no = 1`, [s.e])],
+      ['the payout was reversed', 'payout', byPayout, (s) => entry(s.a.ledger, -600_000 - k, D, 'reversal', s.e)],
+      ['another payout in the books is for that amount', 'payout', byPayout, (s) => payout(s.a, 600_000 + k, { on: '2026-12-04' })],
+      ['a payout for it is still on its way', 'payout', byPayout, (s) => payout(s.a, 600_000 + k, { on: '2026-12-04', state: 'pending' })],
+      ['another line is for that amount', 'payout', byPayout, (s) => line(s.a.id, 600_000 + k, '2026-12-07')],
+      ['a journal is for that amount', 'payout', byPayout, (s) => entry(s.a.ledger, 600_000 + k)],
+    ])('%s', async (_why, way, make, then) => {
+      const s = await make();
+      expect(await proven(s.l, way)).toMatchObject([{ arrival_id: s.arrival, journal_entry_id: s.e }]);
+      await then(s);
+      expect(await proven(s.l, way)).toEqual([]);
+    });
+
+    it('takes a duplicate’s reference for the payment it repeats', async () => {
+      const [a, c] = [await account(), code()];
+      const first = await arrived(a, 31_500, code(), `bank:${a.id}`);
+      const again = await arrived(a, 31_500, c, `bank:${a.id}`);
+      await change(`update arrivals set state = 'set_aside', set_aside_reason = 'duplicate_of', duplicate_of = $2, set_aside_by = $3, set_aside_at = now() where id = $1`, [again, first, co.userId]);
+      expect(await proven(await line(a.id, 31_500, D, { bankId: c }), 'reference')).toMatchObject([{ arrival_id: first }]);
+    });
+  });
+
   it('reads neither the bank’s words nor who paid', async () => {
     const { d } = await one<{ d: string }>(`select pg_get_functiondef(oid) as d from pg_proc where proname = 'statement_link_proven'`);
     expect(d).not.toMatch(/description|payer_text/);
