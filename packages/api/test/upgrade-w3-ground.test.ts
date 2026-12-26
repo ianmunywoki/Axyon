@@ -82,7 +82,7 @@ it('gives everyone who is there the answers they had', async () => {
   const [was, wereRows] = [await answers(pg, people), await rows()];
   expect(was.filter((r) => r.can).length).toBeGreaterThan(300);
 
-  expect((await migrate(pg, (n) => n <= '0065z')).applied).toEqual(['0065_w3_ground.sql']);
+  expect((await migrate(pg, (n) => n <= '0065_w3_ground.sql')).applied).toEqual(['0065_w3_ground.sql']);
 
   const now = await answers(pg, people);
   expect(now).toHaveLength(was.length);
@@ -102,8 +102,8 @@ it('gives everyone who is there the answers they had', async () => {
 
 it('stops, changing nothing, when the rules role was not made first, and says what to run', async () => {
   const pg = await before(false);
-  await expect(migrate(pg, (n) => n <= '0065z')).rejects.toThrow(/axyon_rules does not exist.*bootstrap\.sql/s);
+  await expect(migrate(pg, (n) => n <= '0065_w3_ground.sql')).rejects.toThrow(/axyon_rules does not exist.*bootstrap\.sql/s);
   expect((await pg.query(`select 1 from information_schema.columns where table_name = 'memberships' and column_name = 'expires_at'`)).rows).toEqual([]);
   await pg.exec('create role axyon_rules nologin');
-  expect((await migrate(pg, (n) => n <= '0065z')).applied).toEqual(['0065_w3_ground.sql']);
+  expect((await migrate(pg, (n) => n <= '0065_w3_ground.sql')).applied).toEqual(['0065_w3_ground.sql']);
 }, 120_000);
