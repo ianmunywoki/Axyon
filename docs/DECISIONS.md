@@ -3872,7 +3872,7 @@ A payout holding a parked payment waited for ever, because the payout looked onl
 
 New: `credits.test.ts` (12), `credit-guards.test.ts` (16, plain SQL as the app's role), `credit-figures.test.ts` (3: a credit that arrives in October, is used in November and part refunded in December, with every page's figure in each month), `credits.race.test.ts` (8, PostgreSQL only), `upgrade-credit.test.ts` (1), one in `inbox-undo.test.ts` for the parked payout, and `packages/web/test/credits.test.ts` (3). After every test in `credits.test.ts`, 2025 is compared with the credits, client by client.
 
-Changed because the rule changed: `ledger-guard` (`refund` now has a rule), and `inbox-guards` (credit made earlier is refused for want of a request, no longer because it isn't built).
+Changed because the rule changed: `ledger-guard` (`refund` now has a rule), and `inbox-guards` (credit made earlier is refused for want of a request, no longer because it isn't built). The upgrade tests of 0053 and 0060 lend their older database what today's API asks of it.
 
 **Every new rule in the migration was taken out in turn**: each refusal, each condition of the two ledger rules and of who may sign, each lock: 111 changes, and two pairs. The first round found three rules that nothing tested: that a credit counts for nothing once its payment is decided again; and that a use and its request carry the name of whoever is signed in. Each has its forgery now. One test failed at random in that round and had made 17 results worthless. It is fixed, and those were tried again.
 
