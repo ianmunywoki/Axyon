@@ -46,7 +46,8 @@ class Exit extends Error {
   }
 }
 
-const SETTINGS = ['AXYON_DEPLOYMENT', 'AXYON_OWNER_EMAIL', 'AXYON_ALLOWED_EMAIL_DOMAINS', 'DATABASE_URL', 'AXYON_SECRET_KEY', 'NODE_ENV', 'PORT', 'AXYON_TRUST_PROXY', 'AXYON_DB_CONNECTIONS', 'AXYON_PASSWORD_THREADS', 'AXYON_SIGNING', 'AXYON_PUBLIC_URL'];
+const SETTINGS = ['AXYON_DEPLOYMENT', 'AXYON_OWNER_EMAIL', 'AXYON_ALLOWED_EMAIL_DOMAINS', 'DATABASE_URL', 'AXYON_SECRET_KEY', 'NODE_ENV', 'PORT', 'AXYON_TRUST_PROXY', 'AXYON_DB_CONNECTIONS', 'AXYON_PASSWORD_THREADS', 'AXYON_SIGNING', 'AXYON_PUBLIC_URL',
+  'AXYON_CODE_MAIL_HOST', 'AXYON_CODE_MAIL_PORT', 'AXYON_CODE_MAIL_USER', 'AXYON_CODE_MAIL_PASSWORD', 'AXYON_CODE_MAIL_FROM'];
 const saved: Record<string, string | undefined> = {};
 let errors: string[] = [];
 let privateDb: PGlite;
@@ -160,6 +161,7 @@ describe('server.ts refuses to start', () => {
     const on = await server({ NODE_ENV: 'production', PORT: '8080', AXYON_DEPLOYMENT: 'open', AXYON_PUBLIC_URL: 'https://axyon.radd.co.ke', AXYON_SIGNING: 'on' });
     expect(on.code).toBe(1);
     expect(on.printed).toContain('signing isn’t finished');
+    expect(on.printed).toContain('no mail server for the codes');
     expect(on.printed).toContain('no advocate has read the words people sign under (consent, limits, statement)');
   });
 

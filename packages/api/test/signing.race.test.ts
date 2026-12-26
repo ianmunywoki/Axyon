@@ -113,6 +113,103 @@ describe.skipIf(!RACE_PG_URL)('a document out for signature, several people at o
     expect(out).toBeGreaterThan(0);
   });
 
+  // What is behind a link (part 2). A signer with a link, a code and a pass, each a hash made up here.
+  type Pass = { link: Buffer; mac: Buffer; pass: Buffer };
+  const ready = async (signer: string, how: 'code' | 'pass'): Promise<Pass> => {
+    const p = { link: randomBytes(32), mac: randomBytes(32), pass: randomBytes(32) };
+    await db.pool.query(`with l as (insert into sign_links (company_id, envelope_id, signer_id, kind, token_hash, mail_version, mail_host, mail_from, mail_set_at) select company_id, envelope_id, id, 'request', $2, 1, 'm.example', 'a@b.example', now() from sign_signers where id = $1 returning *)
+      insert into sign_codes (company_id, signer_id, link_id, code_mac) select company_id, signer_id, id, $3 from l`, [signer, p.link, p.mac]);
+    if (how === 'pass') {
+      expect(await check(p)).toBe('right');
+      await pub(`select public_sign_file($1::bytea, $2::bytea, null, null) is not null as r`, [p.link, p.pass]);
+    }
+    return p;
+  };
+  const pub = async (text: string, params: unknown[]) => db.deps.db.run('axyon_public', {}, async (sql) => (await sql.query<{ r: unknown }>(text, params)).rows[0]!.r);
+  const check = (p: Pass, mac = p.mac) => pub(`select public_sign_check($1::bytea, $2::bytea, $3::bytea, null, null, null) as r`, [p.link, mac, p.pass]);
+  const signs = async (p: Pass, e: string) => {
+    const { rows: [d] } = await db.pool.query<{ h: string }>(`select encode(document_sha256, 'hex') as h from sign_envelopes where id = $1`, [e]);
+    return pub(`select public_sign($1::bytea, $2::bytea, $3::jsonb, null, null, null) ->> 'result' as r`, [p.link, p.pass, JSON.stringify({ kind: 'typed', text: 'N', authorised: true, consentVersion: 1, sha256: d!.h })]);
+  };
+  const asked = async (id: string) => (await db.pool.query<{ status: string; stopped: string | null }>(`select status, stopped from sign_signers where envelope_id = $1 order by position`, [id])).rows;
+
+  it('gives one pass for a code, however many hold it, and counts every wrong try', async () => {
+    for (let n = 0; n < 4; n++) {
+      const [s] = await signersOf(await send(await copy()));
+      const p = await ready(s!, 'code');
+      const said = await Promise.all(Array.from({ length: 5 }, () => check({ ...p, pass: randomBytes(32) })));
+      expect(said.sort()).toEqual(['none', 'none', 'none', 'none', 'right']);
+      const [t] = await signersOf(await send(await copy()));
+      const q = await ready(t!, 'code');
+      const wrong = await Promise.all(Array.from({ length: 9 }, () => check(q, randomBytes(32))));
+      expect(wrong.sort()).toEqual([...Array(5).fill('none'), ...Array(4).fill('wrong')]);
+      expect((await db.pool.query(`select tries from sign_codes where signer_id = $1`, [t])).rows).toEqual([{ tries: 5 }]);
+    }
+  });
+
+  it('is finished once when its last two sign together, with both in the record', async () => {
+    for (let n = 0; n < 6; n++) {
+      const e = await send(await copy(), undefined, 2);
+      const ps = await Promise.all((await signersOf(e)).map((s) => ready(s, 'pass')));
+      // Each presses twice.
+      const said = await Promise.all([...ps, ...ps].map((p) => signs(p, e)));
+      expect(said.filter((x) => x === 'signed')).toHaveLength(2);
+      const { rows: [row] } = await db.pool.query<{ status: string; n: number; events: number }>(`select status, jsonb_array_length(certificate::jsonb -> 'signers') as n, (select count(*)::int from sign_events v where v.envelope_id = e.id and v.kind = 'all_signed') as events from sign_envelopes e where id = $1`, [e]);
+      expect(row).toEqual({ status: 'signed', n: 2, events: 1 });
+      expect((await db.pool.query<{ ok: boolean }>(`select bool_and(x ->> 'signedAt' is not null) as ok from sign_envelopes e, jsonb_array_elements(e.certificate::jsonb -> 'signers') x where e.id = $1`, [e])).rows).toEqual([{ ok: true }]);
+    }
+  });
+
+  it('signed or called off, and never both; nor signed after its signer was stopped', async () => {
+    const ends = new Set<string>();
+    for (let n = 0; n < 10; n++) {
+      const e = await send(await copy());
+      const [s] = await signersOf(e);
+      const p = await ready(s!, 'pass');
+      const [signed, off] = await Promise.allSettled([signs(p, e), new Promise((r) => setTimeout(r, n)).then(() => callOff(e))]);
+      const was = await status(e);
+      ends.add(was!);
+      expect([signed.status === 'fulfilled' && signed.value === 'signed', off.status === 'fulfilled']).toEqual([was === 'signed', was === 'voided']);
+      expect((await asked(e))[0]!.status).toBe(was === 'signed' ? 'signed' : 'waiting');
+    }
+    expect([...ends].every((x) => x === 'signed' || x === 'voided')).toBe(true);
+    for (let n = 0; n < 10; n++) {
+      const client = randomUUID(), contact = randomUUID(), e = randomUUID();
+      await db.pool.query(`insert into clients (id, company_id, name, code, joined_year, seq) values ($1, $2, $3, $4, 2026, $5)`, [client, companyId, `C ${client}`, `R${n}${client.slice(0, 4)}`, 900 + n]);
+      await db.pool.query(`insert into client_contacts (id, company_id, client_id, name, email, created_by) values ($1, $2, $3, 'K', $4, $5)`, [contact, companyId, client, `k${n}@x.example`, userId]);
+      const f = await copy();
+      await app(async (sql) => {
+        await sql.query(`insert into sign_envelopes (id, company_id, title, attachment_id, turns, limits_version, expires_days) values ($1, $2, 'One', $3, 'any', 1, 30)`, [e, companyId, f]);
+        await sql.query(`insert into sign_signers (id, company_id, envelope_id, position, who, contact_id) values ($1, $2, $3, 1, 'contact', $4)`, [randomUUID(), companyId, e, contact]);
+      });
+      const p = await ready((await signersOf(e))[0]!, 'pass');
+      const [signed, moved] = await Promise.allSettled([signs(p, e), new Promise((r) => setTimeout(r, n)).then(() => app((sql) => sql.query(`update client_contacts set email = 'new@x.example' where id = $1`, [contact])))]);
+      expect(moved.status).toBe('fulfilled');
+      const [one] = await asked(e);
+      expect([one!.status, one!.stopped]).toEqual(signed.status === 'fulfilled' && signed.value === 'signed' ? ['signed', null] : ['waiting', 'address_changed']);
+    }
+  });
+
+  it('gets one link however many workers are at it, and none that a change of mail server missed', async () => {
+    const worker = (text: string, params: unknown[] = []) => db.deps.db.run('axyon_worker', { companyId }, async (sql) => (await sql.query<{ n: number }>(text, params)).rows.length);
+    const over = async () => { for (const { id } of (await db.pool.query<{ id: string }>(`select id from sign_envelopes where status = 'sent'`)).rows) await callOff(id); };
+    await over();
+    for (let n = 0; n < 6; n++) {
+      const e = await send(await copy());
+      const looks = await Promise.all(Array.from({ length: 3 }, () => worker(`select envelope_id from sign_check_take()`)));
+      expect(looks.reduce((a, b) => a + b)).toBe(1);
+      await db.deps.db.run('axyon_worker', { companyId }, (sql) => sql.query(`select sign_check_done($1::uuid, true)`, [e]));
+      const change = n % 2 ? [new Promise((r) => setTimeout(r, n)).then(() => db.pool.query(`update mail_settings set host = $2 where company_id = $1`, [companyId, `mail${n}.example.co.ke`]))] : [];
+      const [links] = await Promise.all([Promise.all(Array.from({ length: 3 }, () => worker(`select signer_id from sign_link_take($1::bytea)`, [randomBytes(32)]))), ...change]);
+      expect(links.reduce((a, b) => a + b)).toBeLessThanOrEqual(1);
+      const { rows } = await db.pool.query<{ ended: boolean; same: boolean }>(`select l.ended_at is not null as ended, l.mail_host = m.host as same from sign_links l join mail_settings m on m.company_id = l.company_id where l.envelope_id = $1`, [e]);
+      expect(rows).toHaveLength(1);
+      // Made for the old one: ended. Made for the new one: live.
+      expect(rows[0]!.ended).toBe(!rows[0]!.same);
+      await over();
+    }
+  });
+
   it('counts two at once toward the day’s limit', async () => {
     const files = await Promise.all(Array.from({ length: 4 }, copy));
     const { rows: [n] } = await db.pool.query<{ n: number }>(`select count(*)::int as n from sign_envelopes where company_id = $1`, [companyId]);

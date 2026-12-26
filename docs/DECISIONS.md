@@ -3931,14 +3931,14 @@ No new grant, and no role changes.
 
 ### What holds, in the API and the database
 
-- **Only a document Axyon itself made can go out**, in its first version. An uploaded PDF can show one thing here and another in a different reader, and Axyon can't tell (review, M3); that is part 5. The API draws the document again and compares it to the byte before it goes: words changed by SQL, or a logo changed since, stop it ("Make the document again"). This closes the point DOC-2 left open for signing. By plain SQL as the app's role, someone could still pass off a file with false words behind it; part 4 draws it again before anything is sealed.
+- **Only a document Axyon itself made can go out**, in its first version. An uploaded PDF can show one thing here and another in a different reader, and Axyon can't tell (review, M3); that is part 5. The API draws the document again and compares it to the byte before it goes: words changed by SQL, or a logo changed since, stop it ("Make the document again"). This closes the point DOC-2 left open for signing. By plain SQL as the app's role, someone could still pass off a file with false words behind it; part 2 has the worker draw it again before the first link is made.
 - **The fingerprint is worked out from the stored bytes**, not from what the file's row says of itself.
 - **Names and addresses are copied** from the contact or the member. The caller says who, never at which address. Only somebody who is neither is typed in, and is marked so.
 - **Nobody signs as an outsider from inside**: an address that belongs to an active member is refused, plus tags included. A contact of another client than the document's is refused.
 - **Who gave a contact's address, and when, is now kept** (`client_contacts`), by the database. The plan points out one given in the last 7 days, by the sender, by nobody known, typed in, or at our own domain. **The owner is told at once** when a sender who isn't the owner sends to an address they gave in the last 7 days or typed in (M2).
 - **What was shown is what goes.** The plan has a mark; if the people, an address or the document change before "Send", it is refused.
 - **An envelope is never half made**: it goes in as `new`, and a check as the transaction ends makes it `sent` or refuses the lot (M11). One signing at a time for a file. 50 a person and 100 a company in 24 hours.
-- **After that nothing changes but by the listed moves**: sent to signed, declined, voided or expired. Once everyone has signed it can't be called off. **These rules hold for the role that owns the tables too**, because the signing pages of part 2 run as that role. No role of the API has UPDATE or DELETE on any of it. The rules for a decision (its turn, in time, the right document, the current consent, once) are here already, ready for part 2.
+- **After that nothing changes but by the listed moves**: sent to signed, declined, voided or expired. Once everyone has signed it can't be called off. **These rules hold for the role that owns the tables too**, because the signing pages of part 2 run as that role. No role of the API has UPDATE or DELETE on any of it. The rules for what a decision is (its turn, in time, the right document, the current consent, once) are here already. Who may make one is part 2's to add.
 - **A file that is out can't be removed, taken back or taken out**, by anyone, the company's owner included, until it is called off.
 - **Names go with the file** (AP-026): when the contents of a file are deleted after its signing has ended, the names, addresses, reasons, network addresses and browsers go in the same step. What stays says that something was out, when, how it ended, and who cleared the rest, when and why. Judged by what is found, not by who asks (M12).
 - **Whether a client has a file** (`attachment_sent`) is a mark on the file, which part 2 sets with the first link. Asking the signing tables would have answered "no" for whoever can't see them.
@@ -3978,6 +3978,7 @@ The race test found one fault: a signature given just before a document was call
 - By SQL, someone with `documents:view` and no `clients:view` can read an address in full that the API shortens for them.
 - `attachment_sent()`: PT-2 starts from this text.
 - The page gate and the web pages come with part 2 and part 6. The owner's notice leads to Documents until then.
+
 ## 2026-12-25 · Goods, mileage and assets: three gaps closed
 
 Three things the wave 1 parts left under "Still to do" (stock, 22 Dec; assets, 17 Dec; "Wave 1 joined"). Migration `0063_stock_asset_gaps.sql`.
@@ -4066,3 +4067,74 @@ Fable read `6f71459`: one High, three Medium, six Low. Each one closed has a for
 - A long list of serial numbers on one line (some 300 or more) runs past the page on the printed invoice.
 - Quotes and repeating invoices don't choose places or serial numbers; the invoice made from them takes the oldest at the main location, and says so.
 - Correcting a fuel or trip entry, and a picker for the claim or voucher behind a fuel entry, as before.
+
+## 2026-12-26 · DOC-3 part 2: links, codes and the page where a client signs
+
+The second of six parts. Migration `signing_links`, right after `signing`. Someone outside the company can now read a document and sign or decline it, in development and in the tests. **Signing is still off, and a server that real people use still can't switch it on**: parts 3 and 4 are missing, no advocate has read the words, and there is no mail server for the codes.
+
+Nothing in the last entry's "Nothing here is settled law" has changed. No advocate has read any of this either, and I looked up nothing.
+
+### The two conditions from the review of part 1 (`c821b57`)
+
+- **M1. The document is drawn again before the first link, by the worker**, and compared with the fingerprint that was sent. Until that is on record as the same, `sign_link_take()` makes no link. If it comes out different, none is ever made, and the sender and the owner are told. The app's role can neither make a link nor write the answer, so plain SQL can't skip it. A drawing that couldn't be done is tried again after 1, 5 and then every 30 minutes.
+- **M2. No kind of email goes out unless something in the database says what it may say.** This was older than signing: since 0031 the owner, or system work, could queue a "request to sign", a "statement" or a "portal invitation" by SQL with any words, address and link. Now each kind names its trigger in `message_kinds.checked_by`. A kind that names none, or one that is missing or switched off, is refused **for every writer, the tables' owner included**, when it is written and again when a draft is sent. So `statement`, `portal_sign_in`, `portal_invite` and `signing_done` can't be sent until the part that sends them brings its check. Any already waiting are cancelled by the migration.
+
+**For whoever builds the portal, statements or any new email**: give your kind a `before insert` trigger on `outbound_messages` that checks the address, the words and the link, and set `checked_by` to its name in your own migration. Without it your emails are refused with 42501.
+
+### How it goes
+
+1. The worker draws the document, then makes a link for whoever's turn it is, at once after sending, and otherwise within a minute. The token goes sealed into the outbox. The database keeps only its hash, and no answer, log or audit entry carries it.
+2. **Opening the link does nothing**, because mail scanners open links. The page shows the company's name, a shortened address and a button. It names neither the document nor anyone.
+3. The button sends six digits. **They go from a mail server the platform runs**, straight from the API and not through the outbox, so nobody at the sending company can read them there. The database keeps a keyed fingerprint of the link and the code together.
+4. The right code gives that browser an hour. The document's own bytes are sent, and the browser works out their fingerprint itself. What it signs is what it was sent, or it is refused.
+5. Tick, then a typed name, or a drawing kept as points. Or decline, with a reason; that ends it for everyone.
+6. When the last person signs, the record that everyone who signed will get, and the company's own evidence behind it, are written once, with their fingerprints. The record says in the same type which things it doesn't show. Network addresses and browsers are in the evidence alone (`documents:admin`, and each reading is on record).
+
+### What holds, in the database
+
+- **A decision needs a pass** that a right code earned, on a live link of that signer's own, in a browser that was sent the document, spent in that very transaction (L4). This is a second trigger, for every writer. Nobody can decide for the company yet.
+- **Every public call looks at everything again**, under the document's lock: the link, the signer, the turn, the time, the pass. A document called off between two steps is no longer shown. Every "no" is the same answer.
+- **The public role reads no table.** It can call seven functions. None gives anyone else's address, and no role of the API holds any grant on links, codes, passes or checks.
+- **Codes**: one alive at a time, 10 minutes, 5 tries. Half a minute between two, 5 an hour and 10 a day for a signer over all their links, 300 a day for a company. 15 wrong in all switches the signer off for good. They are counted apart from other email (M9). Opening the page while one is alive shows the box and sends nothing.
+- **Whoever works at the company that sent it is refused** on the page while signed in to Axyon.
+- **Links end for good** when the contact's address changes, the contact is archived, or the company's mail server, username or from address changes. Emails still waiting are called off, and the sender is told. **There is no "send again" after that** (L2): call it off and send a new one, which goes through every check at sending. That meets M2 of the plan whole.
+- Reminders after three days and seven, never a third. A link whose email couldn't go is made again an hour later, three times in all, and then the sender is told. Whoever was asked hears when it is over, and not why it was called off.
+
+### The Lows
+
+- **L1** done: one whose time is up can be called off, until the worker ends it.
+- **L3** done: a sending is dated the moment it is made.
+- **L5** stands: the database doesn't know the switch. With signing off, SQL can still put a document out. No link is made, because the job that makes them doesn't run; the file stays until it is called off.
+- `sign_void` still empties two settings where the others put back what they found. Harmless, and it is part 1's function: left.
+
+### Where this differs from the plan
+
+- **A corrected name alone doesn't stop a signer.** The plan said "address or name". The record keeps the name it was sent with, and the page lets the signer decline with "My name is wrong".
+- **The code's email isn't in the outbox**, so the owner's email log doesn't show it. The document's own history does: asked, not sent, right, wrong.
+- **The link's site isn't checked by the database**, only that there is one link, to a page `/sign/`, in the fixed words, at the signer's address, and only just after the worker made one. The database isn't told where Axyon lives. The same is true of the rating emails.
+
+### For Ian to confirm
+
+- **A mail server for the codes**, run by Axyon and not by any customer. Five settings, `AXYON_CODE_MAIL_...` (`docs/DEPLOY.md`). Without it nobody can open a document to sign, and the server won't start with signing on.
+- Reminders on the third and seventh day.
+- The owner is told when everyone has signed, as well as the sender; and when a document comes out differently.
+
+### Tests
+
+New: `signing-links.test.ts` (forged emails of every kind as the owner, a clerk, system work and the tables' owner; the honest-fingerprint forgery; links, codes, the page, decisions, the record, what the public role learns), `signing.test.ts` in the web app. Extended: `signing-guards.test.ts`, `signing.race.test.ts` (one code in many hands, the last two signing together, signing against calling off, against a changed address, several workers, a changed mail server), `upgrade-signing.test.ts`, the access matrix, the register of table guards, server start-up. The outbox's own tests name a check for the kinds they borrow, as a later part will.
+
+Two faults were found while testing and closed. A wrong code was thrown inside its own transaction, which undid the count of it. And a worker that waited for a document's lock could have made a link for someone who had been stopped meanwhile.
+
+### Not verified
+
+- **The page has not been opened in a browser**, on a computer or a phone. It is typechecked; the drawing and the fingerprint have tests of their own.
+- No email has gone through a real mail server.
+- Race tests ran here on PostgreSQL 16; production runs 17.
+
+### Still to do
+
+- **Part 3**: signing for the company. It adds its own way past `guard_sign_pass()`, which refuses every member now. Until then a document with someone from the company among its signers can't be finished: it can be called off. The signer must also have been sent the document (M13).
+- **Part 4**: seal what is `signed`, send the copies (`signing_done` needs its check first), and refuse at sending a name the PDF writer has no letters for. The sealed copy needs `link_made_at` too. Keep its own changing state in its own tables.
+- **Part 6**: the list, and a page for the notices this part sends. They lead to Documents until then.
+- When a file's contents are deleted, the addresses on its signing emails stay in the outbox, as they do for every other email.
+- By SQL, someone with `documents:view` and no `clients:view` can still read an address in full.

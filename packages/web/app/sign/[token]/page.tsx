@@ -65,13 +65,13 @@ export default function SignPage() {
 }
 
 function TheEnd({ end, company }: { end: Ended; company: string | null }) {
-  const from = company ?? 'whoever sent it';
+  const from = company ?? 'The sender';
   const [title, words] = {
     gone: ['This link isn’t available', 'It may have been signed, called off or run out of time. If you were expecting to sign something, write to whoever sent it.'],
     busy: ['The page couldn’t open', 'Wait a minute, then open the link again.'],
     inside: ['This link is for someone else', 'You’re signed in to Axyon at the company that sent this. Only the person who was asked can sign. Open the link where you’re not signed in.'],
-    signed: ['Signed', `${from === company ? company : 'The sender'} can see that you’ve signed. You can close this page.`],
-    declined: ['You declined to sign', `${from === company ? company : 'The sender'} can see that, and your reason. You can close this page.`],
+    signed: ['Signed', `${from} can see that you’ve signed. You can close this page.`],
+    declined: ['You declined to sign', `${from} can see that, and your reason. You can close this page.`],
   }[end] as [string, string];
   const Icon = end === 'signed' ? CircleCheck : Lock;
   return (

@@ -36,6 +36,11 @@ update message_kinds set checked_by = case kind
     when 'ticket_rating' then 'outbound_messages_rating'
     when 'signing_request' then 'outbound_messages_signing' when 'signing_reminder' then 'outbound_messages_signing' when 'signing_ended' then 'outbound_messages_signing' end;
 alter table message_kinds force row level security;
+-- One already waiting that nothing in Axyon wrote: it doesn't go.
+alter table outbound_messages no force row level security;
+update outbound_messages m set status = 'cancelled', held_reason = null, next_attempt_at = null, secret_sealed = null
+  from message_kinds k where k.kind = m.kind and (k.checked_by is null or k.kind like 'signing%') and m.status in ('draft', 'queued', 'held');
+alter table outbound_messages force row level security;
 
 -- For every writer. A later part gives its kind a trigger, and names it in checked_by, in its own migration.
 create or replace function guard_checked_mail() returns trigger
@@ -554,6 +559,8 @@ begin
   perform pg_advisory_xact_lock(hashtext('signing:' || app_company_id()::text));
   perform set_config('app.signing', 'on', true);
   perform set_config('app.mail', 'on', true);
+  -- The mail server written down is the one there is when this commits: a change to it waits, and then stops this link too.
+  perform 1 from mail_settings m where m.company_id = app_company_id() for share;
   select x.* into d from (
     select s.id as signer, e.id as envelope, e.attachment_id as file, s.address,
            case when k.live = 0 and k.unsent < 3 and (k.last is null or k.last < now() - interval '1 hour') then 'request'
@@ -571,7 +578,8 @@ begin
   if d.signer is not null then
     -- Held as everything that changes a document that is out is held: a call-off is before this or after it.
     perform 1 from sign_envelopes e where e.id = d.envelope and e.status = 'sent' for update;
-    if found then
+    -- Read after the wait: they may have been stopped, or have decided, meanwhile.
+    if found and exists (select 1 from sign_signers s where s.id = d.signer and s.status = 'waiting' and s.stopped is null) then
       insert into sign_links (company_id, envelope_id, signer_id, kind, token_hash, mail_version, mail_host, mail_from, mail_set_by, mail_set_at)
         values (app_company_id(), d.envelope, d.signer, d.kind, p_hash, d.version, d.host, d.from_address, d.updated_by, d.updated_at);
       -- From now on a client may have this file (attachment_sent).

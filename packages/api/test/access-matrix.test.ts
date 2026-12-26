@@ -456,6 +456,7 @@ describe('the access matrix', () => {
     ['POST', `/doc-templates/${X}/review`, 'owner', {}],
     // Documents out for signature. Whether one may see its file, or its client's people, comes after: signing.test.ts.
     ['GET', '/signing', 'documents:view'], ['GET', `/signing/${X}`, 'documents:view'], ['POST', '/signing/plan', 'documents:create', {}], ['POST', '/signing', 'documents:create', {}],
+    ['GET', `/signing/${X}/record`, 'documents:view'], ['GET', `/signing/${X}/evidence`, 'documents:admin'],
     ['POST', `/signing/${X}/call-off`, { any: ['documents:create', 'documents:edit'] }, { reason: 'Because' }],
     ['POST', '/made-documents/preview', 'documents:create', {}], ['POST', '/made-documents', 'documents:create', {}],
   ];
