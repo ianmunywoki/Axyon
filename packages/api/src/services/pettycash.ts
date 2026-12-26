@@ -16,6 +16,7 @@ import { imageSize } from './brand.js';
 import { approvalLimit } from './limits.js';
 import { assertCan, type Actor } from './permissions.js';
 import { sniffImage } from './settings.js';
+import { assertMayClaimVat } from './documents.js';
 import { assertAmount, assertDate, isUuid, kenyaDate, KRA_PIN, optionalText } from './validate.js';
 
 // Petty cash: boxes of notes and coins, each with a custodian and a float. Money paid out is a
@@ -411,6 +412,8 @@ export async function createVoucher(sql: Sql, deps: Deps, actor: Actor, boxId: s
   if (vat > 0 && (!etims || !pin)) throw badRequest('VAT_NEEDS_ETIMS', 'VAT can be claimed only with the eTIMS invoice number and the supplier’s KRA PIN. Without them, leave VAT at 0.');
   if (vat >= amount || vat > maxVatIn(amount, rulesFor(date))) throw badRequest('INVALID_VAT', 'The VAT is more than this amount can hold');
 
+  assertMayClaimVat(actor, vat);
+
   await lockCompany(sql, actor.companyId);
   const box = await openBox(sql, boxId);
   const ledger = await ledgerFor(sql, actor.companyId);
@@ -459,6 +462,7 @@ export async function decideVoucher(sql: Sql, deps: Deps, actor: Actor, id: stri
     await audit(sql, actor, 'pettycash.voucher_rejected', 'petty_cash_voucher', id, { number: r.number, reason });
     return toVoucher(await voucherRow(sql, id));
   }
+  assertMayClaimVat(actor, Number(r.vat));
   const ledger = await ledgerFor(sql, actor.companyId);
   assertOpen(ledger, r.voucher_date);
   await assertCashFor(sql, { id: r.box_id, name: r.box }, Number(r.amount));

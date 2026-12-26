@@ -1,4 +1,4 @@
-import { applyRate, rulesFor, vatRate, type VatCode } from '@axyon/ledger';
+import { applyRate, creditedVat, rulesFor, vatRate, type VatCode } from '@axyon/ledger';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import type { JobSpec, RunBudget } from '../worker.js';
@@ -974,7 +974,7 @@ class BuildError extends Error {
 }
 
 /** A line as the document keeps it. Goods carry their catalogue item (services/stock.ts); a credit note's line names the invoice line it credits. */
-interface DocLine { description: string; quantity?: number; net: number; vat: VatCode; itemId?: string; sourceLine?: number }
+interface DocLine { description: string; quantity?: number; net: number; vat: VatCode; vatMinor?: number; itemId?: string; sourceLine?: number }
 
 /** Cents in the document's currency as KES cents at a rate with up to six decimals, rounded half up. */
 function toKes(cents: number, rate: string | null): number {
@@ -1061,7 +1061,7 @@ async function prepare(sql: Sql, deps: Deps, companyId: string, sub: SubmissionR
   let vat = 0;
   const lines: SaleLine[] = doc.lines.map((l, i) => {
     const name = String(l.description ?? '').split('\n')[0]!.trim();
-    const lineVat = applyRate(l.net, vatRate(pack, l.vat));
+    const lineVat = creditedVat(l, pack);
     net += l.net;
     vat += lineVat;
     if (!vatRegistered && lineVat > 0) {

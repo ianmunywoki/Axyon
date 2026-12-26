@@ -132,6 +132,15 @@ export function rulesFor(date: string, packs: readonly RulePack[] = KENYA_RULE_P
 
 export type VatCode = 'standard' | 'reduced' | 'zero' | 'exempt';
 
+/**
+ * The VAT a new line starts with. Only a company registered for VAT charges it, so any other starts at
+ * the code that adds none. Every form and service that needs a first choice asks here.
+ */
+export const startingVat = (vatRegistered: boolean): VatCode => (vatRegistered ? 'standard' : 'exempt');
+
+/** Whether a line with this code adds VAT to what a client pays. */
+export const chargesVat = (code: VatCode): boolean => code === 'standard' || code === 'reduced';
+
 export function vatRate(pack: RulePack, code: VatCode): number {
   return code === 'exempt' ? 0 : pack.vat[code];
 }

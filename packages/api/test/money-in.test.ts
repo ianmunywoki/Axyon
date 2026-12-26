@@ -11,6 +11,7 @@ import type { PaymentProviders } from '../src/payments/providers.js';
 import { SecretBox } from '../src/security/crypto.js';
 import { hashPassword } from '../src/security/password.js';
 import { totp } from '../src/security/totp.js';
+import { registerForVat } from './vat-kit.js';
 
 // Money in (H-021, Option B, part 1): the payment sheet's guards, the list of money received,
 // receipts, reversing a payment, and online payments kept off unless the deployment turns them on.
@@ -55,6 +56,7 @@ class Client {
 async function onboard(email: string, companyName: string) {
   const c = new Client();
   const signup = await c.post('/v1/signup', { companyName, plan: 'business', ownerName: 'Ian Owner', email, password: 'Nairobi rains in November' });
+  await registerForVat(pg, signup.body.companyId);
   await c.post('/v1/auth/login', { email, password: 'Nairobi rains in November' });
   const setup = await c.post('/v1/auth/mfa/setup');
   await c.post('/v1/auth/mfa/verify', { code: totp(setup.body.secret, nowMs) });

@@ -11,6 +11,7 @@ import { hashPassword } from '../src/security/password.js';
 import { totp } from '../src/security/totp.js';
 import { DEFAULT_CATEGORIES } from '../src/services/assets.js';
 import { conflictsOf, SYSTEM_ROLES } from '../src/services/permissions.js';
+import { registerForVat } from './vat-kit.js';
 
 // Fixed assets, equipment and vehicles: the register, capitalising from a bill, depreciation,
 // disposals, the capitalisation limit, small items, custody and the leaver check, vehicles and
@@ -51,6 +52,7 @@ async function signIn(c: Client, email: string, password: string) {
 async function onboard(email: string, companyName: string) {
   const c = new Client();
   const signup = await c.post('/v1/signup', { companyName, plan: 'business', ownerName: 'Ian Owner', email, password: 'Nairobi rains in November' });
+  await registerForVat(pg, signup.body.companyId);
   await signIn(c, email, 'Nairobi rains in November');
   return { c, companyId: signup.body.companyId as string, userId: signup.body.userId as string };
 }

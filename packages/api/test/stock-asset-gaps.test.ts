@@ -10,6 +10,7 @@ import { SecretBox } from '../src/security/crypto.js';
 import { hashPassword } from '../src/security/password.js';
 import { totp } from '../src/security/totp.js';
 import { conflictsOf } from '../src/services/permissions.js';
+import { registerForVat } from './vat-kit.js';
 
 // Goods, mileage and assets: the three gaps closed by migration 0063. Where goods leave from and which
 // serial numbers are sold, on the invoice line and back on a credit note; a vehicle's billable trips
@@ -53,6 +54,7 @@ async function onboard(email: string, companyName: string) {
   const c = new Client();
   const signup = await c.post('/v1/signup', { companyName, plan: 'business', ownerName: 'Ian Owner', email, password: 'Nairobi rains in November' });
   await signIn(c, email, 'Nairobi rains in November');
+  await registerForVat(pg, signup.body.companyId);
   return { c, companyId: signup.body.companyId as string, userId: signup.body.userId as string };
 }
 

@@ -1,3 +1,5 @@
+import { chargesVat, type VatCode } from '@axyon/ledger';
+
 export const STATUS: Record<string, { label: string; tone: 'neutral' | 'success' | 'warning' | 'critical' | 'axis' }> = {
   issued: { label: 'Unpaid', tone: 'neutral' },
   part_paid: { label: 'Part paid', tone: 'warning' },
@@ -32,6 +34,16 @@ export const VAT_OPTIONS = [
   { value: 'zero', label: 'Zero-rated' },
   { value: 'exempt', label: 'Exempt' },
 ] as const;
+
+/**
+ * The VAT choices for what a company sells. One that isn't registered is offered none that adds VAT, and its
+ * lines without VAT are called just that: what the law calls them is for its accountant. `keep` is a code
+ * something already has, so that a form never changes it without a word.
+ */
+export function vatOptions(registered: boolean, keep?: VatCode): { value: VatCode; label: string }[] {
+  if (registered) return [...VAT_OPTIONS];
+  return VAT_OPTIONS.filter((o) => !chargesVat(o.value) || o.value === keep).map((o) => (o.value === 'exempt' ? { ...o, label: 'No VAT' } : o));
+}
 
 export const REVENUE_ACCOUNTS = [
   { value: '4000', label: 'Managed services and retainers' },

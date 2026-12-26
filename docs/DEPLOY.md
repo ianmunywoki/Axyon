@@ -608,6 +608,26 @@ revoke axyon_rules from axyon_api;
 
 then start the older version, and from then on run only **its** `bootstrap.sql`: the newer one grants the role again. The database keeps 0065: for everyone in it every answer is the same, and older code doesn't read what it added. The role stays, with `usage` on the schema and nothing else. To remove it for good (only while 0066 is not in): `drop owned by axyon_rules; drop role axyon_rules;`.
 
+**The update that brings the VAT rule (the migration named `vat_unregistered`).** From then on a company whose Company details don't say "Registered for VAT" can't issue an invoice or a quote with VAT, its repeating invoices that charge VAT make no drafts, and VAT on its new bills stays in the cost. The box starts unticked, so a company that is registered but never ticked it stops invoicing with VAT that day. **Before the update**, list the companies this will touch, and have each one's owner answer in Settings › Company details and tax:
+
+```bash
+dc exec -T postgres psql -U postgres -d axyon <<'SQL'
+-- Companies that charge VAT and don't say they are registered
+select * from (
+  select c.legal_name as company,
+         (select count(*)::int from invoices i where i.company_id = c.id and i.vat_minor > 0 and i.status not in ('void', 'credited')) as invoices,
+         (select count(*)::int from quotes q where q.company_id = c.id and q.vat_minor > 0 and q.status in ('open', 'accepted')) as quotes,
+         (select count(*)::int from recurring_invoices r where r.company_id = c.id and r.status = 'active'
+             and exists (select 1 from jsonb_array_elements(r.lines) l where l->>'vat' in ('standard', 'reduced'))) as repeating,
+         (select count(*)::int from recurring_invoice_drafts d where d.company_id = c.id and d.status = 'ready'
+             and exists (select 1 from jsonb_array_elements(d.lines) l where l->>'vat' in ('standard', 'reduced'))) as drafts
+    from companies c where not c.vat_registered) t
+ where invoices + quotes + repeating + drafts > 0 order by company;
+SQL
+```
+
+No rows: nobody is touched. The migration changes no document. After the update, Home tells such a company's owner in red, and its Repeating page says which invoices wait and why. Ticking the box puts everything back. A company with VAT to claim on bills recorded from then on, and not yet ticked, has that VAT in the cost: tick first, record after.
+
 The API and web server are replaced one after the other: expect a few seconds of errors during the switch. Rebuild with `--pull` at least monthly even without code changes, and merge Dependabot's base-image updates, to pick up security fixes.
 
 A change to `deploy/caddy/Caddyfile` takes effect with `dc restart edge` (the edge has no admin endpoint to reload through).
@@ -886,6 +906,7 @@ Tick each item, with the date and who checked it.
 - [ ] `deploy/.env` made by `gen-secrets.sh`: `chmod 600`, root-owned, not in git. **No secret in sudo's log** (`journalctl _COMM=sudo` check, step 5).
 - [ ] `AXYON_SECRET_KEY`, the age private key and the signing key's public half in the offline vault, in two places, and Ian knows where.
 - [ ] Migrations applied; `migrate --check` says up to date.
+- [ ] **Registered for VAT**: Ian has answered it for RADD in Settings › Company details and tax, before the first invoice. The query in [Updating](#updating) ("Companies that charge VAT") returns no rows, or each owner it names has answered.
 - [ ] API log shows "Start-up checks passed" and no "SECURITY WARNING"; all containers healthy; `/ready` answers `{"ok":true}`.
 - [ ] **Private deployment**: the API's start-up log reads `Private deployment for ian@radd.co.ke: public sign-up closed, accounts limited to radd.co.ke.` (`dc logs api | grep "Private deployment for"`), and nothing says "no company yet" since the restart in step 12.
 - [ ] Sign-up is closed: `https://axyon.radd.co.ke/v1/auth/options` answers `{"signUp":"closed"}`, and `POST /v1/signup` answers 404 from the edge (step 11).

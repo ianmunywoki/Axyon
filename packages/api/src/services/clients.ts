@@ -1,3 +1,4 @@
+import { startingVat } from '@axyon/ledger';
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { catalogueKra } from './etims.js';
@@ -388,10 +389,10 @@ export async function listCatalogue(sql: Sql, actor: Actor, opts: { all?: boolea
   return rows.map((r) => ({ ...toItem(r), kra: catalogueKra(r) }));
 }
 
-async function cleanItem(sql: Sql, input: CatalogueItemInput, current?: ReturnType<typeof toItem>) {
+async function cleanItem(sql: Sql, actor: Actor, input: CatalogueItemInput, current?: ReturnType<typeof toItem>) {
   const name = String(input.name ?? current?.name ?? '').trim();
   if (!name || name.length > 200) throw badRequest('INVALID_ITEM', 'Give the service a name (under 200 characters)');
-  const vat = input.vat ?? current?.vat ?? 'standard';
+  const vat = input.vat ?? current?.vat ?? startingVat(actor.vatRegistered);
   if (!['standard', 'reduced', 'zero', 'exempt'].includes(vat)) throw badRequest('INVALID_VAT', 'Choose the VAT treatment');
   const revenueAccount = input.revenueAccount ?? current?.revenueAccount ?? '4000';
   const { rows } = await sql.query<{ type: string; is_contra: boolean }>(`select type, is_contra from accounts where code = $1`, [revenueAccount]);
@@ -410,7 +411,7 @@ async function cleanItem(sql: Sql, input: CatalogueItemInput, current?: ReturnTy
 
 export async function createCatalogueItem(sql: Sql, deps: Deps, actor: Actor, input: CatalogueItemInput) {
   assertCan(actor, 'invoices', 'edit');
-  const i = await cleanItem(sql, input ?? {});
+  const i = await cleanItem(sql, actor, input ?? {});
   const id = deps.newId();
   await sql.query(
     `insert into catalogue_items (id, company_id, name, description, unit, unit_price_minor, vat, revenue_account, division, active, created_by)
@@ -430,7 +431,7 @@ export async function updateCatalogueItem(sql: Sql, actor: Actor, id: string, in
   );
   // Services only. Goods sit in the same list, but their keeper is `inventory:edit`, through the stock routes.
   if (!rows[0] || (rows[0].kind ?? 'service') !== 'service') throw notFound('Service');
-  const i = await cleanItem(sql, input ?? {}, toItem(rows[0]));
+  const i = await cleanItem(sql, actor, input ?? {}, toItem(rows[0]));
   await sql.query(
     `update catalogue_items set name = $2, description = $3, unit = $4, unit_price_minor = $5::bigint, vat = $6, revenue_account = $7,
             division = $8, active = $9, updated_at = now() where id = $1::uuid`,

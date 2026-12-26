@@ -12,6 +12,7 @@ import { totp } from '../src/security/totp.js';
 import { EVENTS, type EventCode } from '../src/services/events.js';
 import { SYSTEM_ROLES } from '../src/services/permissions.js';
 import { NEWS, newsLine, type NewsItem } from '@/lib/news';
+import { registerForVat } from './vat-kit.js';
 
 // The events Home sends, for every role: only of areas the role may view, and with no more than the
 // page draws. The click-through of 23 Dec 2026 found asset costs in every role's answer.
@@ -79,6 +80,7 @@ beforeAll(async () => {
   await post('/v1/signup', { companyName: 'RADD Limited', plan: 'business', ownerName: 'Ian Owner', email: 'ian@radd.co.ke', password: 'Nairobi rains in November' });
   owner = await signIn('ian@radd.co.ke', 'Nairobi rains in November');
   companyId = (await get(owner, '/v1/me')).companies[0].id;
+  await registerForVat(pg, companyId);
   let minutes = 60;
   for (const [type, all] of Object.entries(RECORDED)) for (const p of all) await add(type, p, minutes--);
   // Events of a module nobody has decided about yet, and an area whose name only begins like one that is allowed.
