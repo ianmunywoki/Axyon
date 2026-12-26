@@ -173,11 +173,12 @@ describe('a full company', () => {
       'a grant over one’s own records widened to all': [`update role_permissions set scope = 'all' where company_id = $1 and role_id = $2`, [o.companyId, own]],
       'an invitation moved to a role with rights': [`update invitations set role_id = $2 where id = $1`, [open, billing]],
     };
+    const ELSEWHERE = ['an invitation moved to a role with rights', 'a grant over one’s own records widened to all', 'someone who left coming back'];
     for (const [what, [sql, params]] of Object.entries(tries)) {
       const r = await as('axyon_app', o, sql, params);
       // Some never reach the count: the role has no right to change that column at all.
       expect(['PSEAT', '42501'], `${what}: ${JSON.stringify(r)}`).toContain(r?.code);
-      if (what !== 'an invitation moved to a role with rights' && what !== 'a grant over one’s own records widened to all') expect(r?.code, what).toBe('PSEAT');
+      if (!ELSEWHERE.includes(what)) expect(r?.code, what).toBe('PSEAT');
     }
     expect(await used(o)).toBe(3);
   });
@@ -200,6 +201,35 @@ describe('a full company', () => {
     }
     expect(got.filter((g) => g.endsWith('LET IN'))).toEqual([]);
     expect(await used(o)).toBe(3);
+  });
+
+  it('counts by itself, on each event and for whoever writes, with every other guard on the three tables out of the way', async () => {
+    const billing = await roleId(o, 'Billing');
+    const own = (await kit.pg.query<{ id: string }>(`select id from roles where company_id = $1 and name = 'Own'`, [o.companyId])).rows[0]!.id;
+    const open = (await kit.pg.query<{ id: string }>(`select i.id from invitations i join roles r on r.id = i.role_id where i.company_id = $1 and r.name = 'Employee' and i.revoked_at is null`, [o.companyId])).rows[0]!.id;
+    const alone = (role: string, sql: string, params: unknown[]) => refusal(() => kit.pg.transaction(async (tx) => {
+      const { rows } = await tx.query<{ t: string; n: string }>(`select tgrelid::regclass::text as t, tgname as n from pg_trigger where not tgisinternal and tgname not like '%_seats_%' and tgrelid in ('memberships'::regclass, 'invitations'::regclass, 'role_permissions'::regclass)`);
+      for (const r of rows) await tx.exec(`alter table ${r.t} disable trigger ${r.n}`);
+      await tx.exec(`grant select, insert, update, delete on memberships, invitations, role_permissions to axyon_app, axyon_provisioner; create policy probe on role_permissions to axyon_app, axyon_provisioner using (true) with check (true); create policy probe on memberships to axyon_app, axyon_provisioner using (true) with check (true); create policy probe on invitations to axyon_app, axyon_provisioner using (true) with check (true)`);
+      await tx.query(`set local role ${role}`);
+      await tx.query(`select set_config('app.company_id', $1, true), set_config('app.user_id', $2, true)`, [o.companyId, o.userId]);
+      await tx.query(sql, params);
+      // Let through: undo it all the same.
+      throw Object.assign(new Error('let in'), { code: 'LET IN' });
+    }));
+    const events: Record<string, [string, unknown[]]> = {
+      'a member added': [`insert into memberships (company_id, user_id, role_id) select $1, id, $2 from users where email = 'stranger@seats.example'`, [o.companyId, billing]],
+      'someone who left coming back': [`update memberships set status = 'active' where company_id = $1 and user_id = $2`, [o.companyId, gone.id]],
+      'coming back by the joining statement': [`insert into memberships (company_id, user_id, role_id) values ($1, $2, $3) on conflict (company_id, user_id) do update set status = 'active', role_id = excluded.role_id`, [o.companyId, gone.id, billing]],
+      'a role changed': [`update memberships set role_id = $2 where company_id = $1 and user_id = $3`, [o.companyId, billing, staff.id]],
+      'an invitation moved to a role with rights': [`update invitations set role_id = $2 where id = $1`, [open, billing]],
+      'a grant over one’s own records widened to all': [`update role_permissions set scope = 'all' where company_id = $1 and role_id = $2`, [o.companyId, own]],
+      'the free view-only person given more': [`insert into role_permissions (company_id, role_id, module, action) select $1, id, 'invoices', 'create' from roles where company_id = $1 and name = 'Viewer'`, [o.companyId]],
+      'a role with grants deleted from under nobody': [`delete from role_permissions where company_id = $1 and role_id = $2`, [o.companyId, billing]],
+    };
+    const got: Record<string, string | undefined> = {};
+    for (const role of ['axyon_app', 'axyon_provisioner']) for (const [what, [sql, params]] of Object.entries(events)) got[`${role}: ${what}`] = (await alone(role, sql, params))?.code;
+    expect(got).toEqual(Object.fromEntries(Object.keys(got).map((k) => [k, k.endsWith('from under nobody') ? 'LET IN' : 'PSEAT'])));
   });
 
   it('still lets the invitation that holds the last seat be taken up, once', async () => {

@@ -204,10 +204,10 @@ describe('a live list', () => {
     const o = await company();
     const v = await version();
     await choose(o, { plan: 'growth', cycle: 'yearly', version: v });
-    await publish(kit.pg, { growth: [990_000, 99_000, 5] });
+    await publish(kit.pg, { growth: [300_000, 30_000, 5] });
     const p = (await o.c.get(`${o.base}/plan`)).body;
     expect(p.plan).toMatchObject({ version: v, yearly: 250_000 });
-    expect(p.offers.find((x: { code: string }) => x.code === 'growth')).toMatchObject({ yearly: 990_000 });
+    expect(p.offers.find((x: { code: string }) => x.code === 'growth')).toMatchObject({ yearly: 300_000 });
   });
 });
 
