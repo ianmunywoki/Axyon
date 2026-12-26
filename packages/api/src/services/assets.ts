@@ -1154,6 +1154,7 @@ const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
  */
 export const depreciationReminderJob: JobSpec = {
   name: 'assets.depreciation',
+  whileClosed: 'stop',
   everySeconds: 21_600,
   due: async (sql, deps) =>
     (await sql.query<{ company_id: string; month: string }>(

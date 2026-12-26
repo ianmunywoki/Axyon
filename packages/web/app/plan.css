@@ -1,0 +1,17 @@
+/* Settings › Plan: the seats, the plans side by side, and the bar a closed company sees. */
+.seat-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.seat { display: block; width: 24px; height: 24px; padding: 0; border-radius: 8px; border: 1.5px solid transparent; background: none; }
+.seat[data-kind='taken'] { background: var(--axis); }
+.seat[data-kind='invited'] { border: 1.5px dashed var(--axis); }
+.seat[data-kind='free'] { border-color: var(--line-strong); }
+button.seat { cursor: pointer; transition: transform 160ms var(--ease-out, ease-out); }
+button.seat[data-hot], button.seat[aria-pressed='true'] { outline: 2px solid var(--ink); outline-offset: 2px; }
+button.seat:active { transform: scale(0.94); }
+.seat-key { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.seat-key span { display: inline-flex; align-items: center; gap: 6px; }
+.seat.seat-sw { width: 12px; height: 12px; border-radius: 4px; }
+.plan-cycle { display: inline-flex; }
+.plan-why { display: block; margin-top: 4px; }
+.closed-bar { display: flex; gap: 10px; align-items: flex-start; margin: 16px 24px 0; }
+@media (max-width: 720px) { .closed-bar { margin: 12px 16px 0; } }
+@media (prefers-reduced-motion: reduce) { button.seat { transition: none; } }

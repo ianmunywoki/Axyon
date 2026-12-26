@@ -628,9 +628,27 @@ SQL
 
 No rows: nobody is touched. The migration changes no document. After the update, Home tells such a company's owner in red, and its Repeating page says which invoices wait and why. Ticking the box puts everything back. A company with VAT to claim on bills recorded from then on, and not yet ticked, has that VAT in the cost: tick first, record after.
 
+**The update that brings plans and seats (the migration named `plans`).** Nothing changes for any company that day: there is no price list, so nothing is priced and the number of people isn't limited, and nothing in this version closes a company. The new background job `plan.usage` counts people paid. If a version from before it has to be started again after a price list is live, it answers "Something went wrong" where this one says there is no free seat. To lift the limit, run the six `drop trigger` lines at the top of the migration as the schema's owner.
+
 The API and web server are replaced one after the other: expect a few seconds of errors during the switch. Rebuild with `--pull` at least monthly even without code changes, and merge Dependabot's base-image updates, to pick up security fixes.
 
 A change to `deploy/caddy/Caddyfile` takes effect with `dc restart edge` (the edge has no admin endpoint to reload through).
+
+### Publishing the price list
+
+Only Ian does this, at a terminal on the server. Prices are data: they are in no file of the code, and the API's own login can't change one.
+
+1. Copy `deploy/prices.example.json` to `prices.json` outside the repository's folder and fill in every `null`: amounts in shillings, for the whole year and for one month; the number of people; the price for each person paid through payroll; whether VAT is in the prices (`true`) or added on top (`false`); and the day it starts. Nothing is worked out from anything else.
+2. Check it. This changes nothing:
+
+   ```bash
+   dc run --rm --no-deps -v "$PWD/prices.json:/tmp/prices.json:ro" migrate node packages/api/dist/plans.js --file /tmp/prices.json --check
+   ```
+3. Run it again without `--check`. It shows the whole list in words beside today's, asks for your name, and publishes when you type `publish`.
+
+A published list is never edited. A mistake is put right by publishing the next one; companies that chose in between keep what they saw until they choose again. From the day a list is live, a **new** company is held to its plan's number of people. One from before has no limit until its owner chooses.
+
+**Terms agreed with one company** (Enterprise, or a founding company) go the same way with `--agree terms.json`: `companyId`, `plan`, `cycle`, `people`, and if agreed `priceKes`, `discountPercent` with `discountUntil`. The company's owner sees them on their Plan page and in their audit log.
 
 ### Rolling back
 

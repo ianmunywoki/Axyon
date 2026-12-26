@@ -5,11 +5,13 @@ import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { AuthFrame } from '@/components/AuthFrame';
 import { ErrorNote } from '@/components/ErrorNote';
-import { api, ApiError } from '@/lib/api';
+import { api, ApiError, type PlanOffer } from '@/lib/api';
+import { offerInWords } from '@/lib/plan';
+import { useApi } from '@/lib/useApi';
 import { useSignUpMode } from '@/lib/useSignUpMode';
 
-// Names only. No price has been confirmed, so none is shown (docs/DECISIONS.md, 25 Dec 2026). Once Ian
-// publishes a price list, it comes from the API and is never written here.
+// Names only: until Ian publishes a price list there is no price to show (docs/DECISIONS.md, 25 Dec 2026).
+// Once he has, the plans, their prices and their number of people come from the API, and are never written here.
 const PLANS = [
   { value: 'starter', label: 'Starter' },
   { value: 'growth', label: 'Growth' },
@@ -21,6 +23,8 @@ export default function SignUpPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const { mode, error: modeError } = useSignUpMode();
+  const { data: list } = useApi<PlanOffer[]>('/v1/plans');
+  const offers = (list ?? []).filter((o) => o.selfServe);
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -85,9 +89,11 @@ export default function SignUpPage() {
         <div className="field">
           <label htmlFor="plan">Plan</label>
           <select id="plan" name="plan" className="select" defaultValue="starter">
-            {PLANS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+            {offers.length
+              ? offers.map((o) => <option key={o.code} value={o.code}>{offerInWords(o)}</option>)
+              : PLANS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
           </select>
-          <span className="hint">Prices aren’t published yet.</span>
+          <span className="hint">{offers.length ? `${offers[0]!.vatIncluded ? 'VAT is included.' : 'VAT is added on top.'} Choosing a plan here takes no payment.` : 'Prices aren’t published yet.'}</span>
         </div>
         <div className="field">
           <label htmlFor="ownerName">Your name</label>

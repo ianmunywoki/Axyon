@@ -1349,6 +1349,7 @@ export async function etimsCompaniesDue(deps: Deps): Promise<string[]> {
  */
 export const etimsSenderJob: JobSpec = {
   name: 'etims.send',
+  whileClosed: 'run',
   everySeconds: 60,
   leaseSeconds: 600,
   // A run starts nothing new after 40 seconds, each company gets its share of them (worker.ts), and

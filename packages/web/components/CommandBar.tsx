@@ -198,6 +198,7 @@ const GO: CommandDef[] = [
   { title: 'eTIMS queue', context: 'Sales', icon: CreditCard, ...page('etimsQueue'), words: ['etims', 'kra', 'sent to kra', 'waiting', 'retry'] },
   { title: 'Help desk hours, targets and plans', context: 'Settings', icon: LifeBuoy, ...page('settingsDesk'), words: ['support plans', 'sla', 'targets', 'working hours', 'response time', 'retainer', 'settings'] },
   { title: 'Approval limits', context: 'Settings', icon: ShieldCheck, ...page('settingsLimits'), words: ['limits', 'second person', 'co-sign', 'journal limit', 'stock adjustment', 'small items', 'settings'] },
+  { title: 'Plan and seats', context: 'Settings', icon: Armchair, ...page('settingsPlan'), words: ['plan', 'seats', 'subscription', 'price', 'upgrade', 'billing', 'settings'] },
   { title: 'Bring in data', context: 'Settings', icon: FileUp, path: '/settings/import', perm: 'settings:edit', words: ['import', 'csv', 'opening balances', 'unpaid invoices', 'migrate', 'upload', 'next invoice number', 'settings'] },
 ];
 

@@ -6,6 +6,7 @@ import { mailOutJob } from './services/messages.js';
 import { heldPaymentsJob } from './services/inbox.js';
 import { paymentSweepJob } from './services/payments.js';
 import { recurringDraftsJob } from './services/recurring.js';
+import { planUsageJob } from './services/plans.js';
 import { payoutsJob } from './services/settlements.js';
 import { registerJob } from './worker.js';
 
@@ -23,6 +24,10 @@ import { registerJob } from './worker.js';
  *   mail.out             every minute       email waiting to go out through each company's own mail server
  *   desk.watch           every 5 minutes    help desk targets: warnings, misses, unassigned requests, closing
  *   desk.ratings         every 10 minutes   "how did we do?" to whoever asked, once their request is closed
+ *   plan.usage           four times a day   counts each person paid, once for each month they were paid for
+ *
+ * Each says what it does for a closed company (`whileClosed`). What stops: drafts of repeating invoices, the
+ * note about depreciation, and asking clients how it went. Money that arrives, tax, email and pay go on.
  */
 export function registerStandardJobs(): void {
   registerJob(recurringDraftsJob);
@@ -34,4 +39,5 @@ export function registerStandardJobs(): void {
   registerJob(mailOutJob);
   registerJob(deskWatchJob);
   registerJob(deskRatingsJob);
+  registerJob(planUsageJob);
 }

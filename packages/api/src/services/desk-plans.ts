@@ -292,6 +292,7 @@ const WATCH_BATCH = 100;
  */
 export const deskWatchJob: JobSpec = {
   name: 'desk.watch',
+  whileClosed: 'run',
   everySeconds: 300,
   due: async (sql, deps) => (await sql.query<{ id: string }>(`select desk_watch_companies($1::timestamptz) as id`, [deps.now().toISOString()])).rows.map((r) => ({ companyId: r.id })),
   handle: async (deps, companyId, _items, _inCompany, budget) => {

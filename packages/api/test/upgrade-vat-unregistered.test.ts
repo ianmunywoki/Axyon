@@ -38,6 +38,8 @@ describe('a company from before the rule', () => {
     await migrate(files.filter((f) => f.name < GUARD));
     // Today's API asks when a membership ends, which came later: lent, and taken back before the upgrade.
     await pg.exec(`alter table memberships add column expires_at timestamptz, add column is_agent boolean not null default false`);
+    // And whether the company is closed (TB-1): none is.
+    await pg.exec(`create function company_is_closed() returns boolean language sql as 'select false'`);
     const clock = { ms: Date.parse('2026-12-10T08:00:00Z') };
     const app = buildApp(defaultDeps(pgliteDatabase(pg), new SecretBox(randomBytes(32)), { now: () => new Date(clock.ms), passwordParams: { N: 2 ** 10, r: 8, p: 1 } }));
     await app.ready();
@@ -57,7 +59,7 @@ describe('a company from before the rule', () => {
                     select $1::uuid, i.company_id, i.client_id, i.lines, 30, 'monthly', 20, false, '2026-12-20', '2026-12-20', i.created_by from invoices i`, [schedule]);
     // As it really stood: VAT charged by a company whose box nobody ever ticked.
     await pg.query(`update companies set vat_registered = false`);
-    await pg.exec(`alter table memberships drop column expires_at, drop column is_agent`);
+    await pg.exec(`alter table memberships drop column expires_at, drop column is_agent; drop function company_is_closed()`);
     const issued = async () => (await pg.query(`select number, vat_minor::int as vat, gross_minor::int as gross, lines from invoices`)).rows;
     const before = await issued();
 

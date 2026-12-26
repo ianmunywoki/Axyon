@@ -74,6 +74,8 @@ export const PAGES = {
   settingsRoles: { path: '/settings/roles', perm: 'roles:edit' },
   settingsLimits: { path: '/settings/limits', perm: (can) => can('controls:edit') || can('controls:approve') || can('journals:view') || can('journals:create') },
   settingsImport: { path: '/settings/import', perm: 'settings:edit' },
+  // What the company is on and who takes its seats. Choosing is the owner's alone.
+  settingsPlan: { path: '/settings/plan', perm: (can) => can('settings:edit') || can('roles:edit') },
   settingsLetterhead: { path: '/settings/letterhead' },
   settingsPayments: { path: '/settings/payments' },
   // Where the company holds its money. Seeing the accounts is a grant; adding and changing them is the company's owner alone.
@@ -137,7 +139,7 @@ const REFUSED: Partial<Record<PageKey, [title: string, cannot: string]>> = {
   trialBalance: ['Trial balance', 'see reports'], monthEnd: ['Month-end close', 'see the month-end checklist'],
   journals: ['Journals', 'see journals'], newJournal: ['New journal', 'post journals'],
   settingsTeam: ['People', 'see who is on the team'], settingsRoles: ['Roles', 'change what each role can do'], settingsLimits: ['Approval limits', 'see approval limits'],
-  settingsImport: ['Bring in data', 'bring in data'], settingsEtims: ['eTIMS (KRA)', 'connect eTIMS'], settingsMoneyAccounts: ['Money accounts', 'see the company’s money accounts'], settingsEmail: ['Email', 'set up the company’s email'], settingsDesk: ['Help desk', 'set up the help desk'], settingsCurrencies: ['Currencies', 'see currencies and exchange rates'],
+  settingsPlan: ['Plan', 'see the company’s plan'], settingsImport: ['Bring in data', 'bring in data'], settingsEtims: ['eTIMS (KRA)', 'connect eTIMS'], settingsMoneyAccounts: ['Money accounts', 'see the company’s money accounts'], settingsEmail: ['Email', 'set up the company’s email'], settingsDesk: ['Help desk', 'set up the help desk'], settingsCurrencies: ['Currencies', 'see currencies and exchange rates'],
   assets: ['Assets', 'see the asset register'], newAsset: ['New asset', 'add assets'], equipment: ['Small items', 'see small items'], vehicles: ['Vehicles', 'see vehicles'],
   depreciation: ['Depreciation', 'see depreciation'], assetTax: ['Tax view', 'see the asset register'],
 };
@@ -282,6 +284,7 @@ export const OWNER_ALONE = [
   'Change the brand (or appoint a brand manager to)',
   'Set up online payments, and add or change money accounts',
   'Switch US dollars on or off, and enter the first exchange rate or one far from the others',
+  'Choose the company’s plan',
   'Connect eTIMS to KRA',
   'Reopen locked books, and bring in opening balances and assets from before Axyon',
   'Link an employee’s sign-in to their record',

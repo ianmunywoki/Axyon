@@ -16,6 +16,8 @@ import { createCreditNote, createInvoice, getCreditNote, getInvoice, invoiceSumm
 import { convertQuote, createQuote, getQuote, listQuotes, nextQuoteNumber, respondToQuote } from './services/quotes.js';
 import { getOrCreateLink, publicDocument, publicImage, publicRespondQuote, recordShared, revokeLink } from './services/sharing.js';
 import { acceptAsNewUser, acceptAsSignedIn, changeRole, invitationForJoin, invite, listTeam, removeMember, revokeInvitation } from './services/team.js';
+import { registerPlanRoutes } from './routes/plans.js';
+import { closed, noSeat, openWhileClosed } from './services/plans.js';
 import { VAT_NOT_REGISTERED, type DocType } from './services/documents.js';
 import { publicRate, publicRating } from './services/desk-ratings.js';
 import { getPaymentSettings, mpesaCallback, mpesaStatus, paymentsToReview, paystackWebhook, publicPayOptions, startMpesa, startPaystack, updateMpesa, updatePaystack, verifyPaystackReturn } from './services/payments.js';
@@ -306,6 +308,16 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     if (pgCode(err) === 'PXVAT') {
       return reply.status(422).send({ error: { code: 'VAT_NOT_REGISTERED', message: VAT_NOT_REGISTERED } });
     }
+    // Every seat is taken, found by the database wherever someone tried to add one (an invitation, a role's grants, a role changed).
+    if (pgCode(err) === 'PSEAT') {
+      const e = noSeat();
+      return reply.status(e.status).send({ error: { code: e.code, message: e.message } });
+    }
+    // The company was closed between the check at the door and the write.
+    if (pgCode(err) === 'PSHUT') {
+      const e = closed();
+      return reply.status(e.status).send({ error: { code: e.code, message: e.message } });
+    }
     const status = (err as { statusCode?: number }).statusCode;
     if (status === 413) {
       return reply.status(413).send({ error: { code: 'TOO_LARGE', message: 'That is too large to send.' } });
@@ -323,9 +335,15 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     const session = fullSession(req);
     const { companyId } = req.params as { companyId: string };
     if (!UUID.test(companyId)) throw new ApiError(404, 'NOT_FOUND', 'Company was not found');
-    return deps.db.run('axyon_app', { companyId, userId: session.userId }, async (sql) => fn(sql, await loadActor(sql, companyId, session.userId)));
+    return deps.db.run('axyon_app', { companyId, userId: session.userId }, async (sql) => {
+      const actor = await loadActor(sql, companyId, session.userId);
+      if (actor.closed && !openWhileClosed(req.method, req.routeOptions.url)) throw closed();
+      return fn(sql, actor);
+    });
   }
 
+  // The price list, and a company's plan (routes/plans.ts).
+  registerPlanRoutes(app, deps, inCompany, (key, limit) => addressLimiter.allow(key, limit));
   // People and payroll (routes/people.ts).
   registerPeopleRoutes(app, deps, inCompany, (key, limit) => limiter.allow(key, limit));
 
@@ -446,7 +464,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
   });
 
   app.get('/v1/companies/:companyId/access', async (req) =>
-    inCompany(req, async (_sql, actor) => ({ permissions: actor.granted, holdsGoods: actor.holdsGoods, vatRegistered: actor.vatRegistered })),
+    inCompany(req, async (_sql, actor) => ({ permissions: actor.granted, holdsGoods: actor.holdsGoods, vatRegistered: actor.vatRegistered, closed: actor.closed })),
   );
 
   app.get('/v1/companies/:companyId/home', async (req) => inCompany(req, (sql, actor) => homeSummary(sql, deps, actor)));

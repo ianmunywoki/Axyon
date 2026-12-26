@@ -3866,7 +3866,6 @@ New: `desk-reports.test.ts` (29, as an ordinary database owner; refusals also by
 A finding of the plan for plans and seats (F1 and F2), confirmed by its security reading (G1). No migration.
 
 - **The sign-up page showed four prices "a month" that nobody had confirmed.** They came from project notes. They said nothing about VAT, or about paying by the year. Shown to the public, they would have been an offer.
-- **Now**: the names Starter, Growth and Business, and "Prices aren't published yet. You'll see them before you're asked to pay." The list starts on Starter, not Growth.
 - **Now**: the names Starter, Growth and Business, and "Prices aren't published yet." The list starts on Starter, not Growth.
 - **No offer either**: "One month free" and "Start a one-month trial" left the sign-up and sign-in pages, and no promise about seeing prices before paying is made. They were RADD's word to a visitor, and nobody had confirmed them.
 - **Enterprise can't be taken at sign-up**, on the page or through the API: it is agreed company by company. RADD's own company, made on the server, keeps it.
@@ -4037,3 +4036,54 @@ Fable read `6f71459`: one High, three Medium, six Low. Each one closed has a for
 - A long list of serial numbers on one line (some 300 or more) runs past the page on the printed invoice.
 - Quotes and repeating invoices don't choose places or serial numbers; the invoice made from them takes the oldest at the main location, and says so.
 - Correcting a fuel or trip entry, and a picker for the claim or voucher behind a fuel entry, as before.
+
+## 2026-12-26 · TB-1 Plans, seats, payroll use, and a closed company
+
+Waves 2 and 3 design, section 10. The plan was read by Fable before any code (musts M1 to M9, all taken). Migration `0076_plans.sql`.
+
+### What was built
+
+- **The price list is data that Ian publishes** (`npm run plans`, docs/DEPLOY.md), by the schema's owner, at a terminal, like a migration. No amount is in the code, in the migration or in the example file. Each plan has its price for a year and its price for a month, both typed: neither is worked out from the other. A list is never edited; the next one follows it.
+- **With no list, which is today, nothing is priced and nobody is limited.** A list that goes live changes no company that is already here. A new company is held to its plan's number of people.
+- **What a company is on** is a history nobody can edit (`subscription_terms`). Its owner alone chooses, at the version of the prices that was on the screen: if it changed since, the choice is refused and nothing is saved. Never a plan with fewer seats than are in use. Terms agreed by hand are changed by hand.
+- **A seat is a person who can do or see something in the company through their role**: a grant over all records. Not counted: the Employee role with no grants, and one person who only views, whatever the role is called. An open invitation holds its seat.
+- **The database counts, every time from nothing**, in the three places a seat can appear (who is in, who is invited, what a role can do), under the company's own lock, for every database role that writes there. Only adding is refused. Nobody is ever put out.
+- **Payroll use**: each person once for each month they were paid for, in the month it is counted. A background job counts it, apart from the approval, so a fault in it can't stop anyone being paid.
+- **Closed**: a company whose subscription is suspended or has ended. **Nothing in this part closes one**; the two functions that could are granted to nobody. TB-2 will use them. A company that is never charged can't be closed at all.
+
+### What a closed company can still do
+
+Everyone signs in and sees everything they saw. Clients open what they were sent, pay it and answer quotes, and the money is recorded. The company pays its people, files its returns, sends KRA what it had already sold, credits an invoice, and takes anyone's access away. Everything else is refused in the same words.
+
+One list holds the writes that stay open (`OPEN_WHILE_CLOSED`). A test calls every route there is, so a new route is closed until someone puts it there. The writes that aren't made inside a company are on a second list, each with its reason, and the few GETs that write are on a third. The database refuses new rows itself in the sixteen tables that start business.
+
+### Decided while building
+
+- **Closing is held in the database for sixteen tables and in the API for every write.** It protects RADD's income and nobody's data.
+- **While closed, supplier bills and money typed in by hand wait.** The VAT page is complete to the day of closing.
+- **A role changed while closed still meets the seat check**, and still goes through where it adds nobody.
+- **A brand manager on the Employee role is free** and can change the company's look. Accepted.
+- **The billing address** is no longer readable by everyone in the company through SQL. No code read it.
+- **The setup wizard's table** (`company_setup`) is in this migration so that TB-4 needs none. Nothing reads it yet.
+- Upgrade tests that run today's API on an older database lend it `company_is_closed()`, as they already lend other things.
+
+### For Ian to confirm
+
+1. **The prices**, by filling in the file: for a year and for a month, people, payroll for each person, VAT in or on top, and the day.
+2. **One view-only person is free** in each company, for an outside accountant or auditor.
+3. **Payroll is counted once a person for each month paid for**, not once a calendar month: two months' runs approved in one month are two.
+4. **What a closed company can and can't do**, above. Supplier bills are the one to think about.
+5. **What follows the trial.** Its end closes nothing until TB-2, and no page promises a free month.
+6. The nine places where the plan departs from the design he approved (`plan_tb.md`, V1 to V9). The ones that change who may do what: prices are published by a command, not by a platform role; what stays open while closed; the free view-only person.
+
+### Still to do
+
+- **TB-2**: at the trial's end a company with no version chooses, or terms are agreed with it; one over every plan goes to "Talk to RADD". Closing and opening again. Bills from RADD.
+- **AG-1**: an AI agent takes no seat only while no person can sign in as one. An agent's way in must never be one a person can hold.
+- **PT-1**: a client's portal user is never a member, so never a seat. A test when it lands. **PT-3**: the words for a request refused because the company is closed.
+- **TB-3**: a membership with an end date takes a seat here. Its own exception, for the Support role alone.
+- The export (TB-5) must place this part's tables in its list.
+
+### Not verified
+
+No real price has been through it: every figure in the tests is made up. The pages were not looked at in a browser. PostgreSQL 17 as a server.

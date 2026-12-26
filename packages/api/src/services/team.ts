@@ -8,6 +8,7 @@ import { hashPassword, passwordProblem } from '../security/password.js';
 import { canonicalEmail, domainList, emailAllowed, emailKey } from '../tenancy.js';
 import { takePasswordCheckSlot } from '../security/throttle.js';
 import { audit, lockCompany } from './books.js';
+import { noSeatToJoin } from './plans.js';
 import { assertCan, type Actor } from './permissions.js';
 import { EMAIL, isUuid, optionalText } from './validate.js';
 
@@ -181,7 +182,7 @@ export async function invitationForJoin(deps: Deps, token: string) {
 async function claim(deps: Deps, token: string) {
   if (!TOKEN.test(token)) throw notFound('Invitation');
   const info = await deps.db.run('axyon_provisioner', {}, async (sql) => {
-    const { rows } = await sql.query<{ v: { id: string; companyId: string; email: string; roleId: string; role: string } | null }>(`select public_invitation($1::bytea) as v`, [tokenHash(token)]);
+    const { rows } = await sql.query<{ v: { id: string; companyId: string; email: string; roleId: string; role: string; company?: string } | null }>(`select public_invitation($1::bytea) as v`, [tokenHash(token)]);
     return rows[0]?.v ?? null;
   });
   // Every way of joining passes here: no account or membership comes from an address outside the allowed domains.
@@ -189,7 +190,7 @@ async function claim(deps: Deps, token: string) {
   return { ...info, email: canonicalEmail(deps.tenancy, info.email) };
 }
 
-async function joinCompany(db: Deps['db'], inv: { id: string; companyId: string; roleId: string; role: string }, userId: string) {
+async function joinCompany(db: Deps['db'], inv: { id: string; companyId: string; roleId: string; role: string; company?: string }, userId: string) {
   await db.run('axyon_provisioner', { companyId: inv.companyId }, async (sql) => {
     // The invitation is claimed in the same transaction as the membership, so a link works once.
     const { rows } = await sql.query(
@@ -206,6 +207,9 @@ async function joinCompany(db: Deps['db'], inv: { id: string; companyId: string;
       `insert into audit_log (company_id, actor_id, action, target_type, target_id, detail) values ($1::uuid, $2::uuid, 'team.joined', 'user', $2::text, $3::jsonb)`,
       [inv.companyId, userId, JSON.stringify({ role: inv.role })],
     );
+  }).catch((err) => {
+    // An open invitation holds its seat, so this is rare: the role was given more while the invitation was out.
+    throw pgCode(err) === 'PSEAT' ? noSeatToJoin(inv.company ?? 'that company') : err;
   });
 }
 

@@ -64,6 +64,11 @@ export interface JobSpec {
    * piece of work begun still ends inside it.
    */
   budgetSeconds?: number;
+  /**
+   * What the job does for a company that is closed (its subscription is suspended or has ended): `run`, or
+   * `stop`, which leaves it due. Said by every job, so none is added without deciding.
+   */
+  whileClosed: 'run' | 'stop';
   /** The job's feature is switched off on this deployment: the run is recorded as skipped and nothing is asked. */
   off?: (deps: Deps) => boolean;
   /**
@@ -132,7 +137,8 @@ export async function runJobBody(deps: Deps, job: JobSpec, onCompanyError?: (com
   if (job.off?.(deps)) return { companies: 0, items: 0, changed: 0, errors: 0, skipped: true };
   const deadline = deps.now().getTime() + budgetSecondsOf(job) * 1000;
   const budget = { expired: () => deps.now().getTime() >= deadline };
-  const due = (await deps.db.run('axyon_worker', {}, (sql) => job.due(sql, deps))).filter((d) => UUID.test(d.companyId));
+  const asked = (await deps.db.run('axyon_worker', {}, (sql) => job.due(sql, deps))).filter((d) => UUID.test(d.companyId));
+  const due = job.whileClosed === 'stop' && asked.length > 0 ? await withoutClosed(deps, asked) : asked;
   const byCompany = new Map<string, string[]>();
   for (const d of due) {
     const items = byCompany.get(d.companyId) ?? [];
@@ -162,6 +168,13 @@ export async function runJobBody(deps: Deps, job: JobSpec, onCompanyError?: (com
   }
   const leftOver = byCompany.size - reached;
   return { companies: byCompany.size, items: due.length, changed, errors, ...(leftOver > 0 ? { leftOver } : {}) };
+}
+
+/** Leaves out what belongs to a closed company. It stays due, and is done once the company is open again. */
+async function withoutClosed(deps: Deps, due: DueItem[]): Promise<DueItem[]> {
+  const ids = [...new Set(due.map((d) => d.companyId))];
+  const closed = new Set(await deps.db.run('axyon_worker', {}, async (sql) => (await sql.query<{ id: string }>(`select closed_among($1::uuid[]) as id`, [ids])).rows.map((r) => r.id)));
+  return due.filter((d) => !closed.has(d.companyId));
 }
 
 export type RunOutcome = 'not_due' | 'ok' | 'partial' | 'failed' | 'skipped';
@@ -285,5 +298,5 @@ export function workerFromEnv(env: Record<string, string | undefined>): boolean 
 
 export const describeWorker = (on: boolean) =>
   on
-    ? 'Background worker: on (repeating invoice drafts every 15 minutes; open online payments re-checked every 5; Paystack’s payouts asked for every hour; eTIMS documents and email sent every minute; help desk targets watched every 5; depreciation due noted four times a day).'
+    ? 'Background worker: on (repeating invoice drafts every 15 minutes; open online payments re-checked every 5; Paystack’s payouts asked for every hour; eTIMS documents and email sent every minute; help desk targets watched every 5; depreciation due noted, and people paid counted, four times a day).'
     : 'Background worker: OFF (AXYON_WORKER=off). This process makes no repeating invoice drafts, re-checks no open online payments, books no Paystack payouts and sends no email, and nothing to eTIMS, by itself, and nobody is told of a help desk target.';

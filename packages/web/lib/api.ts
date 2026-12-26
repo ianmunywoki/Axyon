@@ -631,6 +631,31 @@ export interface Look {
   logoVersion: string | null;
 }
 
+/** One plan on the live price list (GET /v1/plans). Amounts in cents; empty where it is agreed with each company. */
+export interface PlanOffer {
+  code: string; name: string; selfServe: boolean; version: number; yearly: number | null; monthly: number | null;
+  seats: number | null; payrollPerson: number; vatIncluded: boolean;
+}
+
+/** Someone in the company, or an open invitation, and whether they take a seat. */
+export interface SeatPerson { id: string; name: string; role: string; invited: boolean; why: 'seat' | 'view_only' | 'nothing' }
+
+/** Settings › Plan. */
+export interface PlanPage {
+  plan: {
+    code: string; name: string; version: number | null; cycle: 'yearly' | 'monthly' | null; how: 'sign_up' | 'chosen' | 'agreed' | 'upgrade'; since: string;
+    yearly: number | null; monthly: number | null; agreedPrice: number | null; payrollPerson: number | null; vatIncluded: boolean | null;
+  };
+  neverCharged: boolean;
+  trialEndsAt: string | null;
+  closed: { at: string; why: 'unpaid' | 'ended' } | null;
+  /** `people` only for someone who may see the team. */
+  seats: { used: number; limit: number | null; people: SeatPerson[] | null };
+  payrollCounted: { month: string; people: number }[] | null;
+  offers: PlanOffer[];
+  canChoose: boolean;
+}
+
 export interface CompanyDetails {
   legalName: string;
   tradingName: string | null;

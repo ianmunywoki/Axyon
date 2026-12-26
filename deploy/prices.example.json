@@ -1,0 +1,10 @@
+{
+  "startsOn": null,
+  "vatIncluded": null,
+  "payrollPerPersonKes": null,
+  "plans": {
+    "starter": { "yearlyKes": null, "monthlyKes": null, "people": null },
+    "growth": { "yearlyKes": null, "monthlyKes": null, "people": null },
+    "business": { "yearlyKes": null, "monthlyKes": null, "people": null }
+  }
+}

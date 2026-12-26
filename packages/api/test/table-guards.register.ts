@@ -70,6 +70,8 @@ export const REGISTER: Record<string, string> = {
     'UPDATE (legal_name kra_pin trading_name vat_registered address phone email website brand_manager_id payment_instructions) companies_brand_manager [oneself, owner] + companies_details [oneself, settings:edit] · ROWS HELD #6026db87',
   'axyon_app company_branding':
     'INSERT company_branding_keeper [brand keeper] · UPDATE company_branding_keeper [brand keeper] · ROWS HELD #d27a8435',
+  'axyon_app company_setup':
+    'INSERT company_setup_guard [oneself, settings:edit] · UPDATE (state answer) company_setup_guard [oneself, settings:edit] · ROWS HELD #ab8f3e2b',
   'axyon_app company_currencies':
     'INSERT company_currencies_guard [oneself, owner] · UPDATE (payment_instructions default_money_account_id disabled_at) company_currencies_guard [oneself, owner] · ROWS HELD #a443b79a',
   'axyon_app credit_notes':
@@ -375,6 +377,20 @@ export const PROBE: Record<string, { pick?: string; with?: Record<string, unknow
  * guards themselves ask: who may call it, its mark, and what it is for.
  */
 export const TRUSTED: Record<string, { says: string; why: string }> = {
+  'app_seat_limit()': { says: 'with its owner’s rights, for axyon_app #7e78c32c', why: 'How many seats the company’s plan has, for its own Plan page and the seat guard. The current company alone.' },
+  'app_seats_used()': { says: 'with its owner’s rights, for axyon_app #b85504f6', why: 'How many seats are in use in the current company: a number, no names.' },
+  'choose_plan(text,text,integer)': { says: 'with its owner’s rights, for axyon_app #964bb519', why: 'The one way a company’s plan changes: its owner alone, at the price that was on the screen, never below the seats in use. Writes its own audit line.' },
+  'close_company(uuid,text)': { says: 'with its owner’s rights, for other functions #65da079d', why: 'Closes a company to new work. Granted to nobody: the billing part gives it to its own job.' },
+  'closed_among(uuid[])': { says: 'with its owner’s rights, for axyon_worker #14658bbe', why: 'Which of the companies the worker names are closed. Ids it was given, and nothing else.' },
+  'company_is_closed()': { says: 'with its owner’s rights, for axyon_app, axyon_provisioner, axyon_public, axyon_rules, axyon_worker #520ee851', why: 'Whether the current company is closed: yes or no.' },
+  'count_payroll_use()': { says: 'with its owner’s rights, for axyon_worker #c3b3020e', why: 'Counts each person paid once for each month, in the company set. Answers how many it added; never who, nor what they earn.' },
+  'first_terms()': { says: 'with its owner’s rights, for a trigger #ef8566fb', why: 'The first terms of a company just made, from the plan it signed up on.' },
+  'hold_seats()': { says: 'with its owner’s rights, for a trigger #7a6c6ea0', why: 'No seat past the plan’s: takes the company’s lock, then counts everyone again.' },
+  'live_plans()': { says: 'with its owner’s rights, for axyon_app, axyon_public #4d767b0b', why: 'The price list that holds today, which anyone may read. Not who published it, nor what is still to come.' },
+  'my_plan()': { says: 'with its owner’s rights, for axyon_app #641c7ceb', why: 'What the company is on, for its owner and whoever keeps its settings; nothing for anyone else.' },
+  'payroll_use_companies()': { says: 'with its owner’s rights, for axyon_worker #a5965845', why: 'Which companies have someone in an approved pay run not counted yet. Ids alone.' },
+  'reopen_company(uuid)': { says: 'with its owner’s rights, for other functions #d3778ec4', why: 'Opens a closed company again. Granted to nobody, as close_company().' },
+  'terms_now()': { says: 'with its owner’s rights, for other functions #dcd1c4fb', why: 'The last row of the current company’s terms, for the other functions here.' },
   'app_asset_threshold()': { says: 'asked by the guards #8b081004', why: 'The cost from which a bill line is an asset (0029).' },
   'app_bank_charge_limit()': { says: 'asked by the guards #897a1099', why: 'The charge the bank kept above which a second person approves (0060).' },
   'app_can(text,text)': { says: 'asked by the guards #ef8cb8a2', why: 'The person signed in holds this grant here (0021, 0065). Every guard rests on it.' },
@@ -475,6 +491,7 @@ export const ROWS: Record<string, Make> = {
   client_credit_uses: ({ company, owner }) => ({ company_id: company, credit_id: id, kind: 'applied', receipt_id: id, amount_minor: 100, journal_entry_id: id, created_by: owner }),
   client_credits: ({ company }) => ({ company_id: company, client_id: id, channel: 'paystack', amount_minor: 100, journal_entry_id: id, arrival_id: id }),
   company_currencies: ({ company, owner }) => ({ company_id: company, currency: 'USD', enabled_by: owner, updated_by: owner }),
+  company_setup: ({ company, owner }) => ({ company_id: company, step: 'pay', state: 'skipped', by_user: owner }),
   custody_leaver_overrides: ({ company, owner }) => ({ company_id: company, employee_id: id, reason: 'For the probe', holding: 'A laptop', created_by: owner }),
   desk_settings: ({ company, owner }) => ({ company_id: company, opens: [480, 480, 480, 480, 480, null, null], closes: [1020, 1020, 1020, 1020, 1020, null, null], auto_close_days: 7, rating_on: false, updated_by: owner }),
   document_number_floors: ({ company, owner }) => ({ company_id: company, doc_type: 'invoice', year: 2025, last_used: 5, updated_by: owner }),

@@ -194,6 +194,7 @@ async function recordSent(asWorker: <T>(fn: (sql: Sql) => Promise<T>) => Promise
 /** The background worker's job (worker.ts, jobs.ts): every minute, each company with a message due sends its queue, in turns. */
 export const mailOutJob: JobSpec = {
   name: 'mail.out',
+  whileClosed: 'run',
   everySeconds: 60,
   leaseSeconds: 600,
   budgetSeconds: SEND_BUDGET_SECONDS,

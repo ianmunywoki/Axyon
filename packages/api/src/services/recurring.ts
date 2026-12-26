@@ -463,6 +463,7 @@ export async function readyDraftsSummary(sql: Sql): Promise<{ count: number; amo
  */
 export const recurringDraftsJob: JobSpec = {
   name: 'recurring.drafts',
+  whileClosed: 'stop',
   everySeconds: SCHEDULER_EVERY_MS / 1000,
   due: async (sql, deps) =>
     (await sql.query<{ company_id: string }>(`select company_id from recurring_due_companies($1::date)`, [kenyaDate(deps.now())])).rows.map((r) => ({ companyId: r.company_id })),

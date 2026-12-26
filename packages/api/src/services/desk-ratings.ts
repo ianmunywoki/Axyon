@@ -98,6 +98,7 @@ const ASK_BATCH = 50;
  */
 export const deskRatingsJob: JobSpec = {
   name: 'desk.ratings',
+  whileClosed: 'stop',
   everySeconds: 600,
   due: async (sql) => (await sql.query<{ id: string }>(`select desk_rating_companies() as id`)).rows.map((r) => ({ companyId: r.id })),
   handle: async (deps, companyId, _items, inCompany, budget) => {

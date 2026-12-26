@@ -10,7 +10,7 @@ import { useApi } from '@/lib/useApi';
 
 /**
  * Settings, grouped the way people look for them. Only sections that work today are listed;
- * the rest (team and roles, plan and billing, payment methods, payroll, integrations…)
+ * the rest (bills from RADD, payment methods, payroll, integrations…)
  * appear as each feature ships.
  */
 export default function SettingsLayout({ children }: { children: React.ReactNode }) {
@@ -37,6 +37,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
         ...(can('users:view') ? [{ href: `${base}/people`, label: 'People', meta: '' }] : []),
         ...(can('roles:edit') ? [{ href: `${base}/roles`, label: 'Roles', meta: '' }] : []),
         ...(canOpen('settingsLimits', can) ? [{ href: `${base}/limits`, label: 'Approval limits', meta: '' }] : []),
+        ...(canOpen('settingsPlan', can) ? [{ href: `${base}/plan`, label: 'Plan', meta: '' }] : []),
         // The mail server Axyon sends through: the company's owner alone.
         ...(canOpen('settingsEmail', can) ? [{ href: `${base}/email`, label: 'Email', meta: '' }] : []),
         ...(canOpen('settingsDesk', can) ? [{ href: `${base}/help-desk`, label: 'Help desk', meta: '' }] : []),

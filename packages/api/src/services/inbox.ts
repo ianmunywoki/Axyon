@@ -110,6 +110,7 @@ const HELD_PER_COMPANY = 20;
  */
 export const heldPaymentsJob: JobSpec = {
   name: 'payments.held',
+  whileClosed: 'run',
   everySeconds: 300,
   due: async (sql): Promise<DueItem[]> => {
     const { rows } = await sql.query<{ company_id: string; attempt_id: string }>(`select company_id, attempt_id from due_held_payments($1::int, $2::int)`, [HELD_LIMIT, HELD_PER_COMPANY]);

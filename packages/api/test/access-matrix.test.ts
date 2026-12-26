@@ -196,6 +196,8 @@ describe('the access matrix', () => {
     ['GET', '/settings/brand', 'member'], ['GET', '/settings/letterhead', 'member'], ['GET', '/settings/payments', 'member'], ['GET', '/reports/glimpse', 'member'],
     // Settings and brand.
     ['PUT', '/settings/company', 'settings:edit', { legalName: '' }],
+    // What the company is on, and choosing it (TB-1).
+    ['GET', '/plan', (r) => r.isOwner || has(r, 'settings:edit')], ['POST', '/plan/choice', 'owner', {}],
     ['PUT', '/settings/look', 'owner', { primaryColor: 'not a colour' }],
     ['DELETE', '/settings/logo', 'owner'],
     ['PUT', '/settings/brand', 'owner', { brandManagerId: X }],
@@ -518,7 +520,7 @@ describe('the access matrix', () => {
     vat: ['GET', '/reports/vat'], withholding: ['GET', '/reports/withholding'], trialBalance: ['GET', '/reports/trial-balance'],
     monthEnd: ['GET', '/month-end/2026-11'], journals: ['GET', '/journals/requests'], newJournal: ['POST', '/journals', {}],
     settingsSecurity: null, settingsKeyboard: null, settingsCompany: ['GET', '/settings/company'], settingsLook: ['GET', '/settings/look'],
-    settingsTeam: ['GET', '/team'], settingsRoles: ['GET', '/roles'], settingsLimits: ['GET', '/approval-limits'], settingsImport: ['GET', '/imports'], settingsLetterhead: ['GET', '/settings/letterhead'],
+    settingsTeam: ['GET', '/team'], settingsRoles: ['GET', '/roles'], settingsLimits: ['GET', '/approval-limits'], settingsImport: ['GET', '/imports'], settingsPlan: ['GET', '/plan'], settingsLetterhead: ['GET', '/settings/letterhead'],
     settingsPayments: ['GET', '/settings/payments'], settingsMoneyAccounts: ['GET', '/money-accounts'], settingsEtims: ['GET', '/settings/etims'], settingsEmail: ['GET', '/settings/email'], settingsCurrencies: ['GET', '/currencies'], settingsDesk: ['PUT', '/desk/settings', {}], etimsQueue: ['GET', '/etims/submissions'],
     purchaseOrders: ['GET', '/purchase-orders'], newPurchaseOrder: ['POST', '/purchase-orders', {}], stock: ['GET', '/stock/items'],
     newStockItem: ['POST', '/stock/items', {}], stockReceive: ['GET', '/stock/receiving'], stockCounts: ['GET', '/stock/counts'],

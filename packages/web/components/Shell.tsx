@@ -4,7 +4,7 @@ import { Armchair, BarChart3, Building2, Check, Contact, Files, FileText, Folder
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, ViewTransition } from 'react';
-import { railItems, type RailKey } from '@/lib/access';
+import { canOpen, railItems, type RailKey } from '@/lib/access';
 import { api, signInRedirect, type Look, type Me } from '@/lib/api';
 import { initials, lookVars } from '@/lib/brand';
 import { DOCK_FOCUS_PEAK, dockTargets, fitPeak, labelOpacity, restHeight, restOffsets, type DockAnchor } from '@/lib/dock';
@@ -13,6 +13,7 @@ import { AxyonLogo } from './AxyonLogo';
 import { AxyonMark } from './AxyonMark';
 import { endSession, onSessionEnd } from '@/lib/session';
 import { watchWideTables } from '@/lib/wideTables';
+import { ClosedBar } from './ClosedBar';
 import { CommandBar, commandBarShortcut, openCommandBar } from './CommandBar';
 import { PageGate } from './PageGate';
 import { PageSkeleton } from './Skeleton';
@@ -28,6 +29,8 @@ interface CompanyCtx {
   holdsGoods: boolean;
   /** Company details say it is registered for VAT: without it nothing it sells carries VAT. */
   vatRegistered: boolean;
+  /** The company's subscription is closed: the API refuses new work. */
+  closed: boolean;
   /** Company details were saved: the forms follow at once, without loading the app again. */
   setVatRegistered: (registered: boolean) => void;
   can: (perm: string) => boolean;
@@ -60,6 +63,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
   const [perms, setPerms] = useState<Set<string>>(new Set());
   const [holdsGoods, setHoldsGoods] = useState(false);
   const [vatRegistered, setVatRegistered] = useState(false);
+  const [closed, setClosed] = useState(false);
   const [menu, setMenu] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -70,7 +74,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
   }, [companyId]);
 
   useEffect(() => {
-    Promise.all([api<Me>('/v1/me'), api<Look>(`/v1/companies/${companyId}/settings/look`), api<{ permissions: string[]; holdsGoods: boolean; vatRegistered: boolean }>(`/v1/companies/${companyId}/access`),
+    Promise.all([api<Me>('/v1/me'), api<Look>(`/v1/companies/${companyId}/settings/look`), api<{ permissions: string[]; holdsGoods: boolean; vatRegistered: boolean; closed: boolean }>(`/v1/companies/${companyId}/access`),
       // Someone linked to an employee record sees People for their own record, whatever their role.
       api<{ linked: boolean }>(`/v1/companies/${companyId}/people/me/linked`).catch(() => ({ linked: false })),
       // Someone with a request of their own sees it, whatever their role.
@@ -82,6 +86,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
         applyLook(l);
         setHoldsGoods(a.holdsGoods);
         setVatRegistered(a.vatRegistered);
+        setClosed(a.closed);
         setPerms(new Set([...a.permissions, ...(own.linked ? ['people:me'] : []), ...(desk.any ? ['desk:see'] : [])]));
       })
       .catch((err) => router.replace(signInRedirect(err) ?? '/sign-in'));
@@ -140,7 +145,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
   }
 
   return (
-    <Ctx.Provider value={{ me, companyId, companyName: company.legalName, look, permissions: perms, holdsGoods, vatRegistered, setVatRegistered, can, refreshLook, logoUrl }}>
+    <Ctx.Provider value={{ me, companyId, companyName: company.legalName, look, permissions: perms, holdsGoods, vatRegistered, setVatRegistered, closed, can, refreshLook, logoUrl }}>
       <div className="shell" data-backdrop={hasBackdrop(look) ? look.pattern : undefined}>
         <nav className="rail" aria-label="Main">
           {logoUrl ? (
@@ -217,6 +222,7 @@ export function Shell({ companyId, children }: { companyId: string; children: Re
         {/* Moving between pages: the old page fades and the new one rises 8px into place (160ms).
             The rail stays still as the anchor. Same-page changes (sorting, picks) never animate here. */}
         <div className="shell-main">
+          {closed && <ClosedBar href={canOpen('settingsPlan', can) ? `${base}/settings/plan` : null} />}
           <ViewTransition key={pathname} enter="page-in" exit="page-out" default="none">
             <div>{pathname.startsWith(`${base}/settings`) ? children : <PageGate>{children}</PageGate>}</div>
           </ViewTransition>
