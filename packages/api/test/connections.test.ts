@@ -10,6 +10,7 @@ import { SecretBox } from '../src/security/crypto.js';
 import { hashPassword } from '../src/security/password.js';
 import { totp } from '../src/security/totp.js';
 import { ATTENTION_ORDER, orderAttention } from '../src/services/home.js';
+import { registerForVat } from './vat-kit.js';
 
 // Modules that know about each other (services/connections.ts, migration 0021): a client's records in
 // every module, a won deal starting a project, a project's money and time, an employee's work, and
@@ -41,6 +42,7 @@ class Client {
 async function onboard(email: string, companyName: string) {
   const c = new Client();
   const signup = await c.post('/v1/signup', { companyName, plan: 'business', ownerName: 'Ian Owner', email, password: 'Nairobi rains in November' });
+  await registerForVat(pg, signup.body.companyId);
   await c.post('/v1/auth/login', { email, password: 'Nairobi rains in November' });
   const setup = await c.post('/v1/auth/mfa/setup');
   await c.post('/v1/auth/mfa/verify', { code: totp(setup.body.secret, nowMs) });

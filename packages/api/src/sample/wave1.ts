@@ -1,3 +1,4 @@
+import { startingVat } from '@axyon/ledger';
 import type { Sql } from '../db.js';
 import { assignCustody, addFuel, addTrip, createEquipment, saveVehicle } from '../services/equipment.js';
 import { createOpeningAsset, listCategories, runDepreciation } from '../services/assets.js';
@@ -227,7 +228,7 @@ async function addStock(ctx: SeedContext, switchOn: boolean): Promise<boolean> {
     const sell = (daysAgo: number, client: number, lines: { description: string; itemId: string; quantity: number; rate: number }[]) =>
       own((sql, a) => createInvoice(sql, deps, a, {
         clientId: clients[client % clients.length]!.id, issueDate: fix(d.back(daysAgo)), termsDays: 14,
-        lines: lines.map((l) => ({ ...l, vat: 'standard' as const, account: '4050' })),
+        lines: lines.map((l) => ({ ...l, vat: startingVat(a.vatRegistered), account: '4050' })),
       }));
     await sell(30, 0, [{ description: 'Copy paper A4, 80gsm', itemId: paper, quantity: 30, rate: 65_000 }, { description: 'Toner cartridge 85A', itemId: toner, quantity: 3, rate: 950_000 }]);
     await sell(14, 1, [{ description: 'UPS, 650 VA', itemId: ups, quantity: 2, rate: 980_000 }, { description: 'HDMI cable, 2 m', itemId: hdmi, quantity: 12, rate: 95_000 }, { description: 'Antivirus licence card, 1 year', itemId: antivirus, quantity: 15, rate: 320_000 }]);

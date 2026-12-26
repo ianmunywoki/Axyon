@@ -11,6 +11,7 @@ import { MAX_LOOSE_RECEIPTS } from '../src/services/pettycash.js';
 import { SecretBox } from '../src/security/crypto.js';
 import { hashPassword } from '../src/security/password.js';
 import { totp } from '../src/security/totp.js';
+import { registerForVat } from './vat-kit.js';
 
 // Petty cash (boxes, vouchers, top-ups, cash counts) and staff expense claims.
 
@@ -47,6 +48,7 @@ async function onboard(email: string, companyName: string) {
   await c.post('/v1/auth/login', { email, password: 'Nairobi rains in November' });
   const setup = await c.post('/v1/auth/mfa/setup');
   await c.post('/v1/auth/mfa/verify', { code: totp(setup.body.secret, nowMs) });
+  await registerForVat(pg, signup.body.companyId);
   return { c, companyId: signup.body.companyId as string, userId: signup.body.userId as string };
 }
 

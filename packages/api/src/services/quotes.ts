@@ -3,7 +3,7 @@ import type { Deps } from '../deps.js';
 import { badRequest, conflict, notFound } from '../errors.js';
 import { audit, ledgerFor, lockCompany } from './books.js';
 import { clientForInvoice } from './clients.js';
-import { activeLetterheadId, addEvent, cleanLines, clientSnapshot, issuerSnapshot, lineTotals, nextNumber, timeline, type ClientOnDocument, type LineInput } from './documents.js';
+import { activeLetterheadId, addEvent, assertMayChargeVat, cleanLines, clientSnapshot, issuerSnapshot, lineTotals, nextNumber, timeline, type ClientOnDocument, type LineInput } from './documents.js';
 import { createInvoice } from './invoicing.js';
 import { assertCan, type Actor } from './permissions.js';
 import { addDays, assertDate, isUuid, kenyaDate, optionalText } from './validate.js';
@@ -50,6 +50,7 @@ export async function createQuote(sql: Sql, deps: Deps, actor: Actor, input: Quo
   await lockCompany(sql, actor.companyId);
   const ledger = await ledgerFor(sql, actor.companyId);
   const lines = cleanLines(ledger, input.lines);
+  assertMayChargeVat(actor, lines);
   const totals = lineTotals(lines, issueDate);
   const number = await nextNumber(sql, 'quotes', 'QUO', issueDate);
   const id = deps.newId();

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { startingVat } from '@axyon/ledger';
 import type { Sql } from '../db.js';
 import { createBill, createSupplier, payBill, type SupplierInput } from '../services/bills.js';
 import { createCreditNote, createInvoice, recordReceipt } from '../services/invoicing.js';
@@ -49,7 +50,7 @@ export async function addRecentActivity(ctx: SeedContext): Promise<boolean> {
     const issueDate = open(d.back(p.daysAgo));
     const inv = await own((sql, a) => createInvoice(sql, deps, a, {
       clientId: pick(p.client, p.fallback).id, issueDate, ...(p.termsDays !== undefined ? { termsDays: p.termsDays } : {}),
-      lines: p.lines.map((l) => ({ ...l, quantity: l.quantity ?? 1, vat: 'standard' as const })),
+      lines: p.lines.map((l) => ({ ...l, quantity: l.quantity ?? 1, vat: startingVat(a.vatRegistered) })),
     }));
     made.push({ plan: p, id: inv.id, issueDate });
   }
@@ -67,7 +68,8 @@ export async function addRecentActivity(ctx: SeedContext): Promise<boolean> {
   }));
 
   // ------------------------------------------------------------------ quotes
-  const line = (description: string, rate: number, account: string, division: string, quantity = 1) => ({ description, quantity, rate, vat: 'standard' as const, account, division });
+  const vat = await own(async (_sql, a) => startingVat(a.vatRegistered));
+  const line = (description: string, rate: number, account: string, division: string, quantity = 1) => ({ description, quantity, rate, vat, account, division });
   const upgrade = await own((sql, a) => createQuote(sql, deps, a, {
     clientId: pick('mto', 9).id, issueDate: d.back(9), validDays: 30,
     lines: [line('Switches, access points and cabling, supplied and fitted', 46_000_000, '4030', 'Managed Services'), line('Installation and set-up, per day', 3_500_000, '4020', 'Managed Services', 3)],

@@ -1,5 +1,5 @@
 import {
-  ACCOUNTS, emptyStock, fromMilli, share, stockEntry, stockIn, stockOut, toMilli, valueAtCost, VALUATIONS,
+  ACCOUNTS, emptyStock, fromMilli, share, startingVat, stockEntry, stockIn, stockOut, toMilli, valueAtCost, VALUATIONS,
   type Ledger, type StockLeg, type StockState, type Valuation, type VatCode,
 } from '@axyon/ledger';
 import { pgCode, type Sql } from '../db.js';
@@ -217,14 +217,14 @@ function optionalQty(value: unknown, label: string, current: number | null): num
   return m;
 }
 
-async function cleanItem(sql: Sql, ledger: Ledger, input: StockItemInput, current?: StockItem) {
+async function cleanItem(sql: Sql, actor: Actor, ledger: Ledger, input: StockItemInput, current?: StockItem) {
   const name = String(input.name ?? current?.name ?? '').trim();
   if (!name || name.length > 200) throw badRequest('INVALID_ITEM', 'Give the item a name (under 200 characters)');
   const kind = (input.kind ?? current?.kind ?? 'stocked') as StockItem['kind'];
   if (kind !== 'stocked' && kind !== 'non_stocked') throw badRequest('INVALID_KIND', 'Goods are either kept in stock or not');
   const sku = input.sku === undefined ? current?.sku ?? null : optionalText(input.sku, 40, 'Code');
   if (sku && !SKU.test(sku)) throw badRequest('INVALID_SKU', 'A code is letters and digits, with . _ / or - between them, like PAPER-A4');
-  const vat = (input.vat ?? current?.vat ?? 'standard') as VatCode;
+  const vat = (input.vat ?? current?.vat ?? startingVat(actor.vatRegistered)) as VatCode;
   if (!VAT_CODES.includes(vat)) throw badRequest('INVALID_VAT', 'Choose the VAT treatment');
   const incomeAccount = account(ledger, input.incomeAccount ?? current?.incomeAccount ?? ACCOUNTS.salesOfGoods, 'Income account', (a) => a.type === 'revenue' && !a.contra, 'an income account');
   const costAccount = account(ledger, input.costAccount ?? current?.costAccount ?? ACCOUNTS.costOfGoodsSold, 'Cost account', (a) => a.type === 'expense' && !a.contra, 'a cost account');
@@ -261,7 +261,7 @@ const duplicateSku = (err: unknown, sku: string | null) => (pgCode(err) === '235
 export async function createStockItem(sql: Sql, deps: Deps, actor: Actor, input: StockItemInput) {
   assertCan(actor, 'inventory', 'edit');
   const ledger = await ledgerFor(sql, actor.companyId);
-  const i = await cleanItem(sql, ledger, input ?? {});
+  const i = await cleanItem(sql, actor, ledger, input ?? {});
   const id = deps.newId();
   try {
     await sql.query(
@@ -288,7 +288,7 @@ export async function updateStockItem(sql: Sql, deps: Deps, actor: Actor, id: st
   // nothing here turns one into goods.
   if (!current || current.kind === 'service') throw notFound('Item');
   const ledger = await ledgerFor(sql, actor.companyId);
-  const i = await cleanItem(sql, ledger, input ?? {}, current);
+  const i = await cleanItem(sql, actor, ledger, input ?? {}, current);
   try {
     await sql.query(
       `update catalogue_items set name = $2, description = $3, unit = $4, unit_price_minor = $5::bigint, vat = $6, revenue_account = $7, active = $8, kind = $9, sku = $10,

@@ -13,6 +13,7 @@ import { totp } from '../src/security/totp.js';
 import { cellAmount, cellDate, cellPhone, cellText, CellProblem, checkColumns, MAX_CSV_ROWS, parseCsv } from '../src/services/csv.js';
 import { confirmImport, IMPORT_COLUMNS, previewImport } from '../src/services/imports.js';
 import { loadActor } from '../src/services/permissions.js';
+import { registerForVat } from './vat-kit.js';
 
 // Settings › Bring in data (Gate 1, A4): clients, unpaid invoices, opening balances and next
 // numbers, each checked in a preview and written only on confirm, all or nothing.
@@ -45,6 +46,7 @@ class Client {
 async function onboard(email: string, companyName: string) {
   const c = new Client();
   const signup = await c.post('/v1/signup', { companyName, plan: 'business', ownerName: 'Ian Owner', email, password: 'Nairobi rains in November' });
+  await registerForVat(pg, signup.body.companyId);
   await c.post('/v1/auth/login', { email, password: 'Nairobi rains in November' });
   const setup = await c.post('/v1/auth/mfa/setup');
   await c.post('/v1/auth/mfa/verify', { code: totp(setup.body.secret, nowMs) });

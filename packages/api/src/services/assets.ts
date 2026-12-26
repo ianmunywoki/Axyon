@@ -22,7 +22,7 @@ import type { Deps } from '../deps.js';
 import type { JobSpec } from '../worker.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
-import { VAT_CODES } from './documents.js';
+import { assertMayChargeVat, VAT_CODES } from './documents.js';
 import { approvalLimit } from './limits.js';
 import { assertCan, type Actor } from './permissions.js';
 import { assertOpen, postReversal } from './pettycash.js';
@@ -951,6 +951,7 @@ export async function requestDisposal(sql: Sql, deps: Deps, actor: Actor, assetI
     channel = input.channel;
     vat = (input.vat ?? 'exempt') as VatCode;
     if (!VAT_CODES.includes(vat)) throw badRequest('INVALID_VAT', `VAT must be one of ${VAT_CODES.join(', ')}`);
+    assertMayChargeVat(actor, [{ vat }]);
   }
   await lockCompany(sql, actor.companyId);
   const r = await assetRow(sql, assetId, true);
@@ -999,6 +1000,8 @@ export async function decideDisposal(sql: Sql, deps: Deps, actor: Actor, id: str
     return getAsset(sql, deps, actor, d.asset_id);
   }
   if (r.status === 'disposed') throw conflict('ASSET_DISPOSED', `${r.tag} has already been disposed of`);
+  // Asked again: the company may have left the register since.
+  assertMayChargeVat(actor, [{ vat: d.vat_code }]);
   const month = monthOf(d.disposal_date);
   // No depreciation in the month an asset goes. A run that already charged that month has to be undone first.
   const { rows: ahead } = await sql.query<{ m: string }>(

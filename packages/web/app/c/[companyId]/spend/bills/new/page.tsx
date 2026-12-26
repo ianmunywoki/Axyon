@@ -1,6 +1,6 @@
 'use client';
 
-import { applyRate, billTotals, rulesFor, vatRate, withholdingOnBill, type Bill } from '@axyon/ledger';
+import { applyRate, billTotals, rulesFor, startingVat, vatRate, withholdingOnBill, type Bill } from '@axyon/ledger';
 import { AlertTriangle, BadgeCheck, Plus, Trash2, X } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
@@ -20,7 +20,7 @@ let k = 1;
 export default function NewBillPage() {
   const { companyId } = useParams<{ companyId: string }>();
   const router = useRouter();
-  const { can } = useCompany();
+  const { can, vatRegistered } = useCompany();
   const { data: suppliers, reload } = useApi<SupplierSummary[]>(`/v1/companies/${companyId}/suppliers`);
   const { data: chart } = useApi<ChartAccount[]>(`/v1/companies/${companyId}/accounts`);
   const accounts = costAccounts(chart);
@@ -32,7 +32,7 @@ export default function NewBillPage() {
   const [etims, setEtims] = useState('');
   const [exclusion, setExclusion] = useState('');
   const [notes, setNotes] = useState('');
-  const [rows, setRows] = useState<Row[]>([{ key: k++, description: '', amount: '', vat: 'standard', account: '', division: '' }]);
+  const [rows, setRows] = useState<Row[]>([{ key: k++, description: '', amount: '', vat: startingVat(vatRegistered), account: '', division: '' }]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -66,12 +66,12 @@ export default function NewBillPage() {
       };
       const t = billTotals(bill, pack);
       const wht = withholdingOnBill(bill, pack);
-      const claim = Boolean(supplier.kraPin && hasEtims && etims.trim().length >= 4);
+      const claim = vatRegistered && Boolean(supplier.kraPin && hasEtims && etims.trim().length >= 4);
       return { ...t, wht, claim, lineVat: lines.map((l) => applyRate(l.net, vatRate(pack, l.vat))) };
     } catch {
       return null;
     }
-  }, [supplier, rows, billDate, hasEtims, etims]);
+  }, [supplier, rows, billDate, hasEtims, etims, vatRegistered]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -169,9 +169,10 @@ export default function NewBillPage() {
                 </select>
               </div>
             ))}
-            <button type="button" className="btn btn-sm" style={{ marginTop: 8 }} onClick={() => setRows((rs) => [...rs, { key: k++, description: '', amount: '', vat: rs.at(-1)?.vat ?? 'standard', account: rs.at(-1)?.account ?? '', division: '' }])}><Plus size={15} aria-hidden /> Add line</button>
+            <button type="button" className="btn btn-sm" style={{ marginTop: 8 }} onClick={() => setRows((rs) => [...rs, { key: k++, description: '', amount: '', vat: rs.at(-1)?.vat ?? startingVat(vatRegistered), account: rs.at(-1)?.account ?? '', division: '' }])}><Plus size={15} aria-hidden /> Add line</button>
           </section>
 
+          {!vatRegistered && <p className="small muted">Company details say you aren’t registered for VAT, so lines start with none, and any VAT you enter stays in the cost.</p>}
           <label className="field"><span className="label">Note <span className="muted">(only for your team)</span></span><textarea className="input textarea" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={1000} /></label>
         </div>
 
@@ -182,7 +183,7 @@ export default function NewBillPage() {
             <div><dt>Before VAT</dt><dd className="figure">{formatMoney(calc?.net ?? 0)}</dd></div>
             <div><dt>VAT</dt><dd className="figure">{formatMoney(calc?.vat ?? 0)}</dd></div>
             {calc && calc.vat > 0 && (
-              <div className="bill-claim">{calc.claim ? <><BadgeCheck size={14} aria-hidden /> You can claim this VAT</> : <><AlertTriangle size={14} aria-hidden /> VAT stays in the cost: {supplier?.kraPin ? 'no eTIMS invoice' : 'no supplier KRA PIN'}</>}</div>
+              <div className="bill-claim">{calc.claim ? <><BadgeCheck size={14} aria-hidden /> You can claim this VAT</> : <><AlertTriangle size={14} aria-hidden /> VAT stays in the cost: {!vatRegistered ? 'you aren’t registered' : supplier?.kraPin ? 'no eTIMS invoice' : 'no supplier KRA PIN'}</>}</div>
             )}
             {calc && calc.wht > 0 && <div><dt>Withholding tax kept back</dt><dd className="figure">−{formatMoney(calc.wht)}</dd></div>}
             <div className="bill-pay"><dt>You’ll pay the supplier</dt><dd className="figure">{formatMoney((calc?.gross ?? 0) - (calc?.wht ?? 0))}</dd></div>

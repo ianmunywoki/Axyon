@@ -1,6 +1,6 @@
 'use client';
 
-import { Check, FileText, Plus } from 'lucide-react';
+import { AlertTriangle, Check, FileText, Plus } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useState } from 'react';
@@ -45,6 +45,8 @@ export default function RecurringPage() {
   // What the running schedules bill in a month, worked out here: monthly × 1, quarterly ÷ 3, yearly ÷ 12.
   // From a client's page, that client's schedules only.
   const sum = repeatingSummary(list ?? []);
+  // Schedules and drafts that charge VAT, while Company details say the company isn't registered.
+  const vatWaits = (list ?? []).filter((s) => s.waitsForVat).length + ready.filter((d) => d.waitsForVat).length;
   const whole = (c: number) => formatMoney(c).replace(/\.00$/, '');
   return (
     <main className="page page-narrow">
@@ -68,6 +70,13 @@ export default function RecurringPage() {
         <p className="lead">On each date Axyon prepares a draft. You check it and issue it: nothing goes to a client, or to KRA, by itself.</p>
       )}
       <ErrorNote message={drafts.error ?? schedules.error ?? problem} />
+      {vatWaits > 0 && (
+        <div className="alert alert-warning" role="note"><AlertTriangle size={16} aria-hidden /><span>
+          Marked “Waiting” below: these charge VAT, and Company details say you aren’t registered for it. Nothing is lost: their dates are kept, and once you are registered the drafts for those dates are made too, with VAT, so check each one.
+          {can('settings:edit') ? <> If you are registered, <Link href={`${base}/settings/company`}>say so in Company details</Link>.</> : ' If you are registered, ask your company admin to say so.'}{' '}
+          If not, end each one and set it up again without VAT, and take the VAT off a draft or skip it.
+        </span></div>
+      )}
 
       <section className="stack" style={{ gap: 10 }} aria-labelledby="ready-h">
         <h2 className="heading" id="ready-h">Ready to check</h2>
@@ -79,7 +88,7 @@ export default function RecurringPage() {
                 <span className="mark" data-state="waiting" aria-hidden><FileText size={12} /></span>
                 <div className="grow">
                   <b>{d.client}</b>
-                  <div className="small muted">Dated {formatDate(d.date)} · {d.lines.length} line{d.lines.length === 1 ? '' : 's'}</div>
+                  <div className="small muted">Dated {formatDate(d.date)} · {d.lines.length} line{d.lines.length === 1 ? '' : 's'}{d.waitsForVat && ' · Waiting: it charges VAT'}</div>
                 </div>
                 <div className="side">
                   <div className="figure">{formatMoney(d.gross)}</div>
@@ -104,7 +113,7 @@ export default function RecurringPage() {
                 <span className="mark" data-state={s.status === 'active' ? 'done' : s.status === 'paused' ? 'waiting' : undefined} aria-hidden />
                 <div className="grow">
                   <Link href={`${base}/recurring/${s.id}`}><b>{s.client}</b></Link>
-                  <div className="small muted">{describeRepeat(s.frequency, s.dayOfMonth, s.lastDay)}</div>
+                  <div className="small muted">{describeRepeat(s.frequency, s.dayOfMonth, s.lastDay)}{s.waitsForVat && ' · Waiting: it charges VAT'}</div>
                 </div>
                 <div className="side">
                   <div className="figure">{formatMoney(s.gross)}</div>

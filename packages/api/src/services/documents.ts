@@ -1,6 +1,6 @@
-import { applyRate, KENYA_RULE_PACKS, rulesFor, vatRate, type Account, type Ledger, type VatCode } from '@axyon/ledger';
+import { applyRate, chargesVat, KENYA_RULE_PACKS, rulesFor, vatRate, type Account, type Ledger, type VatCode } from '@axyon/ledger';
 import type { Sql } from '../db.js';
-import { badRequest } from '../errors.js';
+import { badRequest, unprocessable } from '../errors.js';
 import type { Client } from './clients.js';
 import type { Actor } from './permissions.js';
 import { assertAmount, isUuid, lineNet } from './validate.js';
@@ -99,6 +99,19 @@ export function lineTotals(lines: Pick<CleanLine, 'net' | 'vat'>[], date: string
   return { net, vat, gross: net + vat };
 }
 
+// Axyon's own rule, in its own words: what the law asks of such a company is the accountant's to confirm.
+export const VAT_NOT_REGISTERED = 'Axyon adds and claims no VAT while Company details say your company isn’t registered for it. Take the VAT off, or, if you are registered, tick it in Settings › Company details and tax first. Nothing was saved.';
+
+/** Only a company registered for VAT charges it. The database holds the same rule (guard_vat_registered). */
+export function assertMayChargeVat(actor: Actor, lines: readonly Pick<CleanLine, 'vat'>[]): void {
+  if (!actor.vatRegistered && lines.some((l) => chargesVat(l.vat))) throw unprocessable('VAT_NOT_REGISTERED', VAT_NOT_REGISTERED);
+}
+
+/** VAT on a petty cash receipt is claimed when it is entered, so a company that isn't registered enters none: it is part of what was paid. */
+export function assertMayClaimVat(actor: Actor, vat: number): void {
+  if (!actor.vatRegistered && vat > 0) throw unprocessable('VAT_NOT_REGISTERED', VAT_NOT_REGISTERED);
+}
+
 export interface ClientOnDocument {
   id: string;
   code: string;
@@ -123,14 +136,16 @@ export const clientSnapshot = (c: Client): ClientOnDocument => ({
  * rewrites a document that has already gone out.
  */
 export async function issuerSnapshot(sql: Sql) {
-  const { rows } = await sql.query<Record<string, string | null>>(
-    `select c.legal_name, c.trading_name, c.kra_pin, c.address, c.phone, c.email, c.website, c.payment_instructions, b.document_footer
+  const { rows } = await sql.query<Record<string, string | null> & { vat_registered: boolean }>(
+    `select c.vat_registered, c.legal_name, c.trading_name, c.kra_pin, c.address, c.phone, c.email, c.website, c.payment_instructions, b.document_footer
        from companies c left join company_branding b on b.company_id = c.id`,
   );
   const r = rows[0]!;
   return {
     legalName: r.legal_name, tradingName: r.trading_name, kraPin: r.kra_pin, address: r.address, phone: r.phone,
     email: r.email, website: r.website, paymentInstructions: r.payment_instructions, documentFooter: r.document_footer ?? null,
+    // How the document speaks of VAT, for good: a company that isn't registered prints nothing about it.
+    vatRegistered: r.vat_registered,
   };
 }
 
