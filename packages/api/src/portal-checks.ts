@@ -101,6 +101,14 @@ export async function portalProblems(sql: Queryable, expected: PortalFunctions =
   }
 
   // ---------------------------------------------------------------- rights on tables
+  // A policy for a role binds every role that holds its rights. The schema's owner holding the reader's would
+  // see no client and no company in any of its own functions; anybody else would read what the portal may.
+  for (const r of await q<{ who: string; of: string }>(
+    `select s.rolname as who, t.rolname as of from pg_roles s join pg_roles t on t.oid <> s.oid and t.rolname = any ($1::text[])
+      where not s.rolsuper and s.rolname !~ '^pg_' and pg_has_role(s.oid, t.oid, 'USAGE') order by 1, 2`, [[PORTAL_ROLE, READER_ROLE]])) {
+    if (r.who === 'axyon_restore' && r.of === READER_ROLE) continue;
+    problems.push(`${r.who} holds ${r.of}'s rights without switching to it. ${again}`);
+  }
   for (const t of await q<{ t: string }>(
     `select c.relname as t from pg_class c where (${RELATIONS} and (has_table_privilege($1, c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
                                                   or has_any_column_privilege($1, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES')))

@@ -68,6 +68,12 @@ begin
     raise exception 'The migration owner % is not a member of axyon_portal_reader, which must own the client portal''s functions. Run deploy/postgres/bootstrap.sql again, then migrate.', current_user
       using errcode = '42501';
   end if;
+  -- And must not hold its rights without doing so: the reader's policies would bind the schema owner's own
+  -- functions, which would then find no client and no company.
+  if not (select rolsuper from pg_roles where rolname = current_user) and pg_has_role(current_user, 'axyon_portal_reader', 'USAGE') then
+    raise exception 'The migration owner % inherits axyon_portal_reader. Run deploy/postgres/bootstrap.sql again (it grants it without inheriting), then migrate.', current_user
+      using errcode = '42501';
+  end if;
 end $$;
 
 grant usage on schema public to axyon_portal, axyon_portal_reader;

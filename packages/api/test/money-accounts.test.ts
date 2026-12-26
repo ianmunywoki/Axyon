@@ -256,7 +256,7 @@ describe('upgrading a company that breaks today’s rules', () => {
     const pg = new PGlite();
     // As in production: an owner that is no superuser, so forced row-level security applies to it.
     await pg.exec(`create role axyon_owner nosuperuser nocreatedb nocreaterole nobypassrls; create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin;
-                   create role axyon_public nologin; create role axyon_worker nologin; create role axyon_portal nologin; create role axyon_portal_reader nologin; grant axyon_portal_reader to axyon_owner; alter schema public owner to axyon_owner; set role axyon_owner;`);
+                   create role axyon_public nologin; create role axyon_worker nologin; create role axyon_portal nologin; create role axyon_portal_reader nologin; grant axyon_portal_reader to axyon_owner with inherit false, set true; alter schema public owner to axyon_owner; set role axyon_owner;`);
     for (const m of files.slice(0, at)) await pg.exec(m.sql);
     await pg.exec(`reset role`);
     const [co, who] = [randomUUID(), randomUUID()];

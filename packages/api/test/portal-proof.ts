@@ -368,6 +368,7 @@ export const LOOSENED: [string, string, RegExp][] = [
   ['the reader owning a table', `alter table masked_fields owner to axyon_portal_reader`, /owns the table or view masked_fields/],
   ['the staff’s login able to act as a client', `grant axyon_portal to axyon_api`, /axyon_api can switch to axyon_portal/],
   ['the staff’s login able to become the reader', `grant axyon_portal_reader to axyon_api`, /axyon_api can switch to axyon_portal_reader/],
+  ['the schema’s owner holding the reader’s rights, whose policies would then bind it', `grant axyon_portal_reader to axyon_owner with inherit true, set true`, /axyon_owner holds axyon_portal_reader's rights without switching to it/],
   ['the portal’s login able to act as staff', `grant axyon_app to axyon_portal_api`, /axyon_portal_api can switch to axyon_app/],
   ['the client’s role able to act as staff', `grant axyon_app to axyon_portal`, /axyon_portal can switch to axyon_app/],
   ['the reader allowed to log in', `alter role axyon_portal_reader login`, /axyon_portal_reader can log in/],

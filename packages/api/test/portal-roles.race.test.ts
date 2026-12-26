@@ -60,7 +60,7 @@ describe.skipIf(!RACE_PG_URL)('the client portal’s roles, on PostgreSQL', () =
 
   it('one link pressed ten times at once opens one session, and five wrong codes at once count five', async () => {
     const token = hash(0x1234);
-    await c.query(`insert into portal_sign_in_tokens (company_id, kind, token_hash, portal_user_id, browser_hash, code_mac, expires_at) values ($1, 'sign_in', $2, $3, $4, $5, now() + interval '15 minutes')`,
+    await c.query(`insert into portal_sign_in_tokens (company_id, kind, token_hash, portal_user_id, browser_hash, code_mac, ask_id, expires_at) values ($1, 'sign_in', $2, $3, $4, $5, gen_random_uuid(), now() + interval '15 minutes')`,
       [A, Buffer.from(token, 'hex'), id(kinds.person, '1'), Buffer.from(hash(0x4444), 'hex'), Buffer.from(hash(0x5555), 'hex')]);
     const clients = await Promise.all(Array.from({ length: 10 }, async () => { const x = new pg.Client({ connectionString: at(name) }); await x.connect(); return x; }));
     const one = async (x: pg.Client, text: string, params: unknown[]) => {

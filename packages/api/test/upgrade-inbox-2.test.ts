@@ -36,7 +36,7 @@ const upgrade = (pg: PGlite, sql: (s: string) => string = (s) => s) => asOwner(p
 async function before() {
   const pg = new PGlite();
   await pg.exec(`create role axyon_owner nosuperuser nocreatedb nocreaterole nobypassrls; create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin;
-                 create role axyon_public nologin; create role axyon_worker nologin; create role axyon_portal nologin; create role axyon_portal_reader nologin; grant axyon_portal_reader to axyon_owner; alter schema public owner to axyon_owner;`);
+                 create role axyon_public nologin; create role axyon_worker nologin; create role axyon_portal nologin; create role axyon_portal_reader nologin; grant axyon_portal_reader to axyon_owner with inherit false, set true; alter schema public owner to axyon_owner;`);
   await asOwner(pg, () => applyMigrations(asClient(pg), { files: files.filter((f) => f.name < '0060'), log: quiet }));
   const clock = { ms: Date.parse('2026-12-10T08:00:00Z') };
   const deps = defaultDeps(pgliteDatabase(pg), new SecretBox(randomBytes(32)), { now: () => new Date(clock.ms), passwordParams: { N: 2 ** 10, r: 8, p: 1 } });

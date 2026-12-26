@@ -781,6 +781,9 @@ describe('the client portal’s login and settings at start-up', () => {
       await expect(as(bare, 'axyon_owner', () => applyMigrations(asClient(bare), { log: quiet }))).rejects.toThrow(/portal_identity.* failed and was rolled back.*Role axyon_portal does not exist.*bootstrap\.sql again/s);
       await bare.exec('create role axyon_portal nologin; create role axyon_portal_reader nologin');
       await expect(as(bare, 'axyon_owner', () => applyMigrations(asClient(bare), { log: quiet }))).rejects.toThrow(/is not a member of axyon_portal_reader/);
+      // Its rights without the switch would bind the owner's own functions to the portal's policies.
+      await bare.exec('grant axyon_portal_reader to axyon_owner with inherit true, set true');
+      await expect(as(bare, 'axyon_owner', () => applyMigrations(asClient(bare), { log: quiet }))).rejects.toThrow(/inherits axyon_portal_reader.*bootstrap\.sql again/s);
       await bare.exec('grant axyon_portal_reader to axyon_owner with inherit false, set true');
       expect((await as(bare, 'axyon_owner', () => applyMigrations(asClient(bare), { log: quiet }))).applied[0]).toMatch(/portal_identity/);
       await bare.close();
