@@ -84,8 +84,8 @@ function buildTodos(h: HomeData, base: string, can: (perm: string) => boolean): 
       out.push({
         id: 'arrivals_to_confirm',
         tone: 'critical',
-        title: `${words[a.count!] ?? a.count} online payment${a.count === 1 ? '' : 's'} to check`,
-        detail: `${a.amount ? `KES\u00a0${amount(a.amount)}` : 'Money'} arrived online and Axyon couldn’t record it by itself. Say what it was for.`,
+        title: `${words[a.count!] ?? a.count} payment${a.count === 1 ? '' : 's'} to check`,
+        detail: `${a.amount ? `KES\u00a0${amount(a.amount)}` : 'Money'} arrived and Axyon couldn’t record it by itself. Say what it was for.`,
         verb: 'Check',
         href: `${base}/invoices`,
       });

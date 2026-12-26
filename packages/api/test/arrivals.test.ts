@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SYSTEM_ROLES } from '../src/services/permissions.js';
 import { cleanRef } from '../src/services/arrivals.js';
 import { asApp, Client, line, makeKit, member, onboard, refusal, SK, stkCallback, type Kit } from './gate2-kit.js';
+import { openMoney, type Co } from './inbox-kit.js';
 
 // Gate 2, part G2-01 (migration 0027): arrivals as the parent of receipts and client credits,
 // references unique per scope across every way a payment is reported, money accounts for the owner
@@ -349,9 +350,11 @@ describe('arrivals: the database’s own guards, as the app’s role', () => {
     expect((await refusal(() => asApp(kit, o.companyId, null, (q) => q(byHand.sql, byHand.params))))?.code).toBe('42501');
     // A statement line never records money by itself (design 2.3): it may only wait for a person.
     const statement = newArrival({ origin: 'statement' });
-    expect((await refusal(() => asApp(kit, o.companyId, null, (q) => q(statement.sql, statement.params))))?.code).toBe('42501');
-    const waiting = newArrival({ origin: 'statement', state: 'to_confirm' });
-    expect(await refusal(() => asApp(kit, o.companyId, null, (q) => q(waiting.sql, waiting.params)))).toBeNull();
+    expect((await refusal(() => asApp(kit, o.companyId, null, (q) => q(statement.sql, statement.params))))?.code).toBe('P0027');
+    // And only with its line behind it (0068), which is how openMoney makes one.
+    const alone = newArrival({ origin: 'statement', state: 'to_confirm' });
+    expect(await refusal(() => asApp(kit, o.companyId, null, (q) => q(alone.sql, alone.params)))).toMatchObject({ code: 'P0036' });
+    const waiting = { id: await openMoney(kit, o as Co, 4_321) };
     const named = newArrival({ origin: 'paystack', prepared_by: o.userId });
     expect((await refusal(() => asApp(kit, o.companyId, null, (q) => q(named.sql, named.params))))?.code).toBe('42501');
     // Evidence with no person is a provider's, never "typed".
@@ -368,8 +371,7 @@ describe('arrivals: the database’s own guards, as the app’s role', () => {
     // Growing a hand-typed arrival without the part that explains it: refused at commit too.
     expect((await refusal(() => asApp(kit, o.companyId, acc.id, (q) => q(`update arrivals set amount_minor = amount_minor + 100 where id = $1`, [typed.arrivalId]))))?.code).toBe('P0027');
     // An allocation on an arrival that is waiting for a person: refused.
-    const waiting = newArrival({ origin: 'statement', state: 'to_confirm' });
-    await asApp(kit, o.companyId, null, (q) => q(waiting.sql, waiting.params));
+    const waiting = { id: await openMoney(kit, o as Co, 5_000) };
     // (A person records money that is confirmed as they record it: a waiting one is refused, 0053.)
     const mine = newArrival({ prepared_by: acc.id, state: 'to_confirm' });
     expect((await refusal(() => asApp(kit, o.companyId, acc.id, (q) => q(mine.sql, mine.params))))?.code).toBe('42501');

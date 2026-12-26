@@ -167,6 +167,7 @@ export const DUTY_CONFLICTS: { id: string; needs: string[]; level: 'stopped' | '
   { id: 'approve-own-vouchers', needs: ['pettycash:create', 'pettycash:approve'], level: 'stopped', words: 'Writes petty cash vouchers and approves them. Axyon stops anyone approving their own.' },
   { id: 'approve-own-payroll', needs: ['payroll:create', 'payroll:approve'], level: 'watch', words: 'Sets people’s pay and approves pay runs. Axyon stops anyone approving a run they prepared, but not a run that pays a change they made.' },
   { id: 'approve-own-money-in', needs: ['payments:create', 'payments:approve'], level: 'stopped', words: 'Says what money in was for and approves it. Axyon stops anyone approving their own.' },
+  { id: 'import-and-confirm', needs: ['banking:create', 'payments:create'], level: 'watch', words: 'Imports bank statements and confirms payments from them.' },
   { id: 'reverse-money-in', needs: ['payments:create', 'payments:edit'], level: 'watch', words: 'Records money in and reverses it.' },
   { id: 'credit-and-receive', needs: ['invoices:edit', 'payments:create'], level: 'watch', words: 'Records a client’s payment and can credit the client’s invoice.' },
   { id: 'close-own-books', needs: ['journals:create', 'reports:approve'], level: 'watch', words: 'Posts journals and locks the books after them.' },

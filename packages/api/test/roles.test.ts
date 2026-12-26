@@ -109,10 +109,10 @@ describe('roles', () => {
     }
     const ownerRole = list.body.roles.find((r: { name: string }) => r.name === 'Owner');
     expect(ownerRole).toMatchObject({ locked: true, conflicts: [], members: 2 });
-    // The Accountant writes and approves vouchers (Axyon stops their own), and credits invoices and
-    // records money in (one to watch).
+    // The Accountant writes and approves vouchers (Axyon stops their own), and imports statements
+    // and confirms payments, and credits invoices and records money in (two to watch).
     expect(list.body.roles.find((r: { name: string }) => r.name === 'Accountant').conflicts.map((c: { id: string; level: string }) => `${c.id} ${c.level}`))
-      .toEqual(['approve-own-vouchers stopped', 'credit-and-receive watch']);
+      .toEqual(['approve-own-vouchers stopped', 'import-and-confirm watch', 'credit-and-receive watch']);
     expect(list.body.lastReview).toBeNull();
     // A partner holding the Owner role is not the company's owner; nor is anyone else.
     for (const who of [partner, accountant, viewer]) expect((await who.c.get(`${base}/roles`)).status).toBe(403);
