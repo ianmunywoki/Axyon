@@ -45,7 +45,7 @@ export const REGISTER: Record<string, string> = {
   'axyon_app attachment_blobs':
     'INSERT attachment_blob_add [oneself] · ROWS HELD #482f1e4c',
   'axyon_app attachments':
-    'INSERT attachments_shelve [bills:edit, clients:edit, crm:edit, desk:edit, documents:edit, invoices:edit, oneself, projects:create, projects:edit] + attachment_add [bills:create, bills:view, clients:edit, clients:view, crm:create, crm:view, desk:create, documents:create, documents:view, invoices:create, invoices:view, oneself, projects:edit, projects:view] · UPDATE (comment_id activity_id draft deleted_at deleted_by folder_id retention_kind retention_until legal_hold) attachments_guard [bills:edit, clients:edit, crm:edit, desk:edit, documents:admin, documents:edit, invoices:edit, oneself, projects:create, projects:edit] + attachment_change [bills:edit, clients:edit, crm:edit, desk:edit, documents:admin, documents:edit, invoices:edit, oneself, projects:create, projects:edit] · ROWS HELD #190ebc2d',
+    'INSERT attachments_shelve [bills:edit, clients:edit, crm:edit, desk:edit, documents:edit, invoices:edit, oneself, projects:create, projects:edit] + attachment_add [bills:create, bills:view, clients:edit, clients:view, crm:create, crm:view, desk:create, documents:create, documents:view, invoices:create, invoices:view, oneself, projects:edit, projects:view] · UPDATE (comment_id activity_id draft deleted_at deleted_by folder_id retention_kind retention_until legal_hold) attachments_guard [bills:edit, clients:edit, crm:edit, desk:edit, documents:admin, documents:edit, invoices:edit, oneself, projects:create, projects:edit] + attachment_change [bills:edit, clients:edit, crm:edit, desk:edit, documents:admin, documents:edit, invoices:edit, oneself, projects:create, projects:edit] · ROWS HELD #79604b81',
   'axyon_app audit_log':
     'INSERT audit_log_who [member, oneself, owner] · ROWS HELD #476a9afc',
   'axyon_app bill_payments':
@@ -92,6 +92,12 @@ export const REGISTER: Record<string, string> = {
     'INSERT desk_settings_guard [desk:admin, oneself] · UPDATE (opens closes auto_close_days rating_on) desk_settings_guard [desk:admin, oneself] · ROWS HELD #154e4eef',
   'axyon_app desk_targets':
     'INSERT desk_targets_guard [desk:admin, oneself] · UPDATE (first_response_minutes resolution_minutes) desk_targets_guard [desk:admin, oneself] · DELETE desk_targets_guard [desk:admin, oneself] · ROWS HELD #8cc28f81',
+  'axyon_app doc_template_reviews':
+    'INSERT doc_template_reviews_guard [oneself, owner] · ROWS HELD #993b13a0',
+  'axyon_app doc_template_versions':
+    'INSERT doc_template_versions_guard [documents:edit, oneself] · ROWS HELD #8cd22eb9',
+  'axyon_app doc_templates':
+    'INSERT doc_templates_guard [documents:edit, oneself] · UPDATE (name status) doc_templates_guard [documents:edit, oneself] · ROWS HELD #54873a89',
   'axyon_app document_events':
     'INSERT document_events_guard [invoices:create, invoices:edit, oneself, payments:approve, payments:create, payments:edit] · ROWS HELD #9e95e8a3',
   'axyon_app document_links':
@@ -136,6 +142,8 @@ export const REGISTER: Record<string, string> = {
     'INSERT fixed_assets_guard [oneself, owner] + fixed_assets_add [assets:create] + fixed_assets_add_approved [assets:approve] · UPDATE (tag name serial_number residual_minor location condition warranty_end insurance_end notes status disposed_on accumulated_minor depreciated_through updated_at) fixed_assets_guard [oneself, owner] + fixed_assets_change [assets:approve, assets:edit] · ROWS HELD #cd317250',
   'axyon_app fx_rates':
     'INSERT fx_rates_guard [invoices:create, journals:approve, oneself, owner, payments:create] · ROWS HELD #c7dcb932',
+  'axyon_app generated_documents':
+    'INSERT generated_documents_guard [documents:create, oneself] + generated_add [oneself] · ROWS HELD #aabc23d7',
   'axyon_app goods_receipts':
     'INSERT goods_receipts_guard [inventory:create, oneself] · ROWS HELD #fa607df6',
   'axyon_app import_batches':
@@ -432,6 +440,7 @@ export const TRUSTED: Record<string, { says: string; why: string }> = {
   'mail_expire()': { says: 'with its owner’s rights, for other functions #af1d3efa', why: 'Gives up a message past its time, for the mail functions alone (0031).' },
   'mail_record_failed(uuid,uuid,text,text,integer,timestamp with time zone)': { says: 'with its owner’s rights, for axyon_worker #81a42b34', why: 'A message that could not be sent, for the worker (0031).' },
   'mail_record_sent(uuid,integer,timestamp with time zone)': { says: 'with its owner’s rights, for axyon_worker #e459dc7b', why: 'A message that was sent, for the worker (0031).' },
+  'my_documents_today()': { says: 'with its owner’s rights, for axyon_app #811096ab', why: 'How many documents the person signed in made in 24 hours. Theirs alone (doc_templates).' },
   'payment_callback_attempt(bytea)': { says: 'with its owner’s rights, for axyon_public #753313f5', why: 'Finds the online payment a provider’s callback is about, by its token (0006). Reads.' },
   'payment_hook_company(text)': { says: 'with its owner’s rights, for axyon_public #54e9039c', why: 'Finds the company a provider’s webhook is for, by its address (0006). Reads.' },
   'payment_phone_recent(bytea,timestamp with time zone)': { says: 'with its owner’s rights, for axyon_app #e6ddd4cc', why: 'How often one phone was prompted, over every company: counts only (0006). Reads.' },
@@ -471,6 +480,7 @@ export const ROWS: Record<string, Make> = {
   company_currencies: ({ company, owner }) => ({ company_id: company, currency: 'USD', enabled_by: owner, updated_by: owner }),
   custody_leaver_overrides: ({ company, owner }) => ({ company_id: company, employee_id: id, reason: 'For the probe', holding: 'A laptop', created_by: owner }),
   desk_settings: ({ company, owner }) => ({ company_id: company, opens: [480, 480, 480, 480, 480, null, null], closes: [1020, 1020, 1020, 1020, 1020, null, null], auto_close_days: 7, rating_on: false, updated_by: owner }),
+  doc_template_reviews: ({ company, owner }) => ({ version_id: id, company_id: company, advocate: 'For the probe', reviewed_on: '2026-12-01', marked_by: owner }),
   document_number_floors: ({ company, owner }) => ({ company_id: company, doc_type: 'invoice', year: 2025, last_used: 5, updated_by: owner }),
   etims_code_fetches: ({ company }) => ({ company_id: company, list: 'codes', mode: 'sandbox', fetched_at: at, rows_kept: 1 }),
   etims_codes: ({ company }) => ({ company_id: company, cls: '10', code: 'U', name: 'Piece' }),

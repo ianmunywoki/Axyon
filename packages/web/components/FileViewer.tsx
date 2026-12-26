@@ -64,16 +64,22 @@ export function FileViewer({ companyId, files, index, onIndex, onClose }: {
         {many && <button type="button" className="file-viewer-step prev" onClick={() => go(-1)} aria-label="Previous file (left arrow)"><ChevronLeft size={22} aria-hidden /></button>}
         {file.kind === 'image'
           ? <img key={file.id} className="file-viewer-img" src={fileUrl(companyId, file.id, true)} alt={file.name} />
-          : <PdfPages key={file.id} companyId={companyId} file={file} />}
+          : <PdfPages key={file.id} name={file.id} load={async () => {
+            const res = await fetch(fileUrl(companyId, file.id, true), { credentials: 'same-origin', cache: 'no-store' });
+            if (!res.ok) throw new Error('not loaded');
+            return new Uint8Array(await res.arrayBuffer());
+          }} />}
         {many && <button type="button" className="file-viewer-step next" onClick={() => go(1)} aria-label="Next file (right arrow)"><ChevronRight size={22} aria-hidden /></button>}
       </div>
     </dialog>
   );
 }
 
-/** A PDF's first pages, drawn to fit the viewer's width. */
-function PdfPages({ companyId, file }: { companyId: string; file: Attachment }) {
+/** A PDF's first pages, drawn to fit the width they are given. `name` says which PDF: another name draws it again. */
+export function PdfPages({ name, load }: { name: string; load: () => Promise<Uint8Array> }) {
   const box = useRef<HTMLDivElement>(null);
+  const read = useRef(load);
+  read.current = load;
   const [state, setState] = useState<{ status: 'loading' | 'ready' | 'failed'; pages: number }>({ status: 'loading', pages: 0 });
 
   useEffect(() => {
@@ -81,9 +87,7 @@ function PdfPages({ companyId, file }: { companyId: string; file: Attachment }) 
     let destroy: (() => Promise<void>) | null = null;
     (async () => {
       try {
-        const res = await fetch(fileUrl(companyId, file.id, true), { credentials: 'same-origin', cache: 'no-store' });
-        if (!res.ok) throw new Error('not loaded');
-        const data = new Uint8Array(await res.arrayBuffer());
+        const data = await read.current();
         const pdfjs = await import('pdfjs-dist');
         pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
         // Draw only: no forms, and pdf.js never runs a PDF's own scripts.
@@ -121,7 +125,7 @@ function PdfPages({ companyId, file }: { companyId: string; file: Attachment }) 
       stop = true;
       void destroy?.();
     };
-  }, [companyId, file.id]);
+  }, [name]);
 
   return (
     <div className="file-viewer-pdf">
