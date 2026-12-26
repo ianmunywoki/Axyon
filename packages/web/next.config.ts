@@ -51,6 +51,7 @@ const config: NextConfig = {
       { source: '/d/:path*', headers: privateLink },
       { source: '/join/:path*', headers: privateLink },
       { source: '/rate/:path*', headers: privateLink },
+      { source: '/sign/:path*', headers: privateLink },
       { source: '/pay/:path*', headers: privateLink },
     ];
   },

@@ -62,7 +62,7 @@ const OTHERS = [
 /** Settings on its own opens Company look. */
 const FIXED = { '/settings': undefined };
 /** Pages outside a company, opened signed out (publicPages in click.mjs). */
-export const PUBLIC = ['/', '/d/[token]', '/join/[token]', '/pay/demo', '/pay/return', '/rate/[token]', '/sign-in', '/sign-in/setup', '/sign-in/verify', '/signup'];
+export const PUBLIC = ['/', '/d/[token]', '/join/[token]', '/pay/demo', '/pay/return', '/rate/[token]', '/sign/[token]', '/sign-in', '/sign-in/setup', '/sign-in/verify', '/signup'];
 
 const byPath = new Map(Object.entries(PAGES).map(([key, p]) => [p.path, { key, rule: p.perm }]));
 

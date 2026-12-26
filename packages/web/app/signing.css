@@ -1,0 +1,24 @@
+/* The page behind a signing link. Colour is the sender's own action colour, and status. */
+.sign-body { min-height: 100vh; background: #f4f3f0; padding: clamp(12px, 4vw, 40px) clamp(12px, 4vw, 24px) 64px; }
+.sign-column { width: 100%; max-width: 760px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+.sign-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; padding: clamp(20px, 5vw, 36px); overflow-wrap: anywhere; }
+.sign-card p { margin: 0; }
+.sign-gate { width: 100%; max-width: 440px; }
+.sign-message { white-space: pre-line; padding: 12px 16px; border-radius: 14px; background: var(--surface); }
+.sign-others { list-style: none; margin: 0; padding: 0; display: grid; font-size: 13px; }
+.sign-others li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+.sign-others b { font-weight: 500; }
+.sign-others .done { color: var(--success); }
+.sign-pages { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.sign-page { margin: 0; display: grid; gap: 6px; justify-items: center; }
+.sign-page canvas { width: 100%; height: auto; background: #fff; border-radius: 4px; box-shadow: 0 1px 3px rgba(10, 10, 12, 0.12), 0 6px 24px rgba(10, 10, 12, 0.08); }
+.sign-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.sign-agree { display: flex; gap: 12px; align-items: flex-start; font-size: 14px; line-height: 1.5; cursor: pointer; }
+.sign-agree input { width: 22px; height: 22px; margin: 0; accent-color: var(--action); flex: none; }
+.sign-typed { min-height: 60px; font-size: 26px; font-family: 'Snell Roundhand', 'Segoe Script', 'Brush Script MT', cursive; }
+.sign-typed::placeholder { font-family: var(--font-sans); font-size: 15px; }
+.sign-pad { width: 100%; aspect-ratio: 10 / 3; border: 1px solid var(--line-strong); border-radius: 16px; background: #fff; touch-action: none; cursor: crosshair; }
+.sign-pad-line { stroke: var(--line-strong); stroke-width: 2; stroke-dasharray: 8 8; }
+.sign-pad-ink { fill: none; stroke: var(--ink); stroke-width: 6; stroke-linecap: round; stroke-linejoin: round; }
+.sign-quiet { justify-self: center; color: var(--ink-muted); font-weight: 500; }
+.sign-done { color: var(--success); }
