@@ -412,6 +412,11 @@ describe('when something fails', () => {
     const { id, t } = await t0();
     expect(await k.take()).toBeNull();
     await soon();
+    // Its time is up, though nobody has taken the run again yet: it may be begun by whoever takes it next, not by this one.
+    expect(await k.refused('axyon_rules', { person: t.author, run: t.run }, `select rules_begin($1, $2)`, [t.run, t.token])).toMatchObject({ code: 'P0066', message: expect.stringMatching(/not yours to begin/) });
+    // Nor can one without the run's token of now say that it is over.
+    expect(await k.as('axyon_worker', {}, (q) => q(`select rules_skip($1, $2) as mine`, [t.run, k.uuid()]))).toEqual([{ mine: false }]);
+    expect(await k.as('axyon_worker', {}, (q) => q(`select rules_skip($1, $2) as mine`, [t.run, t.token]))).toEqual([{ mine: true }]);
     const second = (await k.take())!;
     expect(second.run).toBe(t.run);
     expect(second.token).not.toBe(t.token);

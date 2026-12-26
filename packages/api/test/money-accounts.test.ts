@@ -264,7 +264,10 @@ describe('upgrading a company that breaks today’s rules', () => {
     await pg.exec(`
       insert into workspaces (id, name) values ('${co}', 'Old');
       insert into subscriptions (id, workspace_id, plan, status, billing_email) values ('${co}', '${co}', 'business', 'active', 'old@old.co.ke');
-      insert into companies (id, workspace_id, subscription_id, legal_name, owner_user_id) values ('${co}', '${co}', '${co}', 'Old Ltd', '${who}');`);
+      insert into companies (id, workspace_id, subscription_id, legal_name, owner_user_id) values ('${co}', '${co}', '${co}', 'Old Ltd', '${who}');
+      -- As sign-up leaves every company: its owner is in it. (The owner's say ends with that, since 0065.)
+      insert into roles (id, company_id, name, is_system) values ('${co}', '${co}', 'Owner', true);
+      insert into memberships (company_id, user_id, role_id) values ('${co}', '${who}', '${co}');`);
     for (const [code, name, shut] of [['1010', 'Bank', true], ['1011', 'KCB', false], ['1012', 'kcb', false], ['1013', 'KCB', true]] as const) {
       await pg.query(`insert into accounts (company_id, code, name, type, statement_line) values ($1, $2, $3, 'asset', 'Cash and cash equivalents')`, [co, code, `Line ${code}`]);
       await pg.query(`insert into money_accounts (company_id, kind, name, ledger_account, archived_at) values ($1, 'bank', $2, $3, $4)`, [co, name, code, shut ? '2026-12-01' : null]);
