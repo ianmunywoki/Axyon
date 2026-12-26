@@ -860,7 +860,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
 
   // ------------------------------------------------------------------ team
 
-  app.get('/v1/companies/:companyId/team', async (req) => inCompany(req, (sql, actor) => listTeam(sql, actor)));
+  app.get('/v1/companies/:companyId/team', async (req) => inCompany(req, (sql, actor) => listTeam(sql, deps, actor)));
 
   app.post('/v1/companies/:companyId/team/invitations', async (req, reply) => {
     const result = await inCompany(req, (sql, actor) => invite(sql, deps, actor, (req.body ?? {}) as Parameters<typeof invite>[3]));
