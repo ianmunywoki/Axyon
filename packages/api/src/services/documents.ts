@@ -236,7 +236,7 @@ const TIMELINE_DETAIL: Record<EventKind, readonly string[]> = {
   accepted: ['via', 'name', 'role'],
   declined: ['via', 'name', 'reason'],
   converted: ['invoice', 'invoiceId'],
-  credited: ['creditNote', 'creditNoteId', 'amount'],
+  credited: ['creditNote', 'creditNoteId', 'amount', 'foreignAmount'],
   paid: ['amount'],
   part_paid: ['amount'],
   link_revoked: [],

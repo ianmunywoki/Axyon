@@ -3,7 +3,7 @@ import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import {
   etimsCodes, getEtimsSettings, initialiseEtimsDevice, listEtimsSubmissions, refreshEtimsCodes, registerCatalogueItem, retryEtimsSubmission, searchItemClasses,
-  sendEtimsNow, setCatalogueEtims, setEtimsKey, setEtimsNumber, setEtimsRate, testEtimsConnection, updateEtimsSettings, type EtimsSettingsInput, type Run,
+  sendEtimsNow, setCatalogueEtims, setEtimsKey, setEtimsNumber, testEtimsConnection, updateEtimsSettings, type EtimsSettingsInput, type Run,
 } from '../services/etims.js';
 import type { Actor } from '../services/permissions.js';
 
@@ -41,8 +41,7 @@ export function registerEtimsRoutes(app: FastifyInstance, deps: Deps, inCompany:
   app.post(`${base}/etims/send`, async (req) => sendEtimsNow(run(req), deps));
   app.post(`${base}/etims/submissions/:submissionId/retry`, async (req) => retryEtimsSubmission(run(req), deps, p(req).submissionId!));
 
-  // Manual mode, and the rate for an invoice in another currency.
+  // Manual mode.
   app.put(`${base}/invoices/:invoiceId/etims-number`, async (req) => inCompany(req, (sql, actor) => setEtimsNumber(sql, deps, actor, 'invoice', p(req).invoiceId!, body(req))));
-  app.put(`${base}/invoices/:invoiceId/etims-rate`, async (req) => inCompany(req, (sql, actor) => setEtimsRate(sql, deps, actor, p(req).invoiceId!, body(req))));
   app.put(`${base}/credit-notes/:noteId/etims-number`, async (req) => inCompany(req, (sql, actor) => setEtimsNumber(sql, deps, actor, 'credit_note', p(req).noteId!, body(req))));
 }

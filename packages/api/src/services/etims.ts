@@ -828,11 +828,8 @@ export async function documentEtims(sql: Sql, docType: 'invoice' | 'credit_note'
     [docId],
   );
   const { rows: doc } = docType === 'invoice'
-    ? await sql.query<{ etims_number: string | null; currency: string; fx_rate: string | null; fx_rate_source: string | null; fx_rate_date: string | null }>(
-        `select etims_number, currency, fx_rate::text as fx_rate, fx_rate_source, fx_rate_date::text as fx_rate_date from invoices where id = $1::uuid`, [docId])
-    : await sql.query<{ etims_number: string | null; currency: string; fx_rate: string | null; fx_rate_source: string | null; fx_rate_date: string | null }>(
-        `select c.etims_number, i.currency, null::text as fx_rate, null::text as fx_rate_source, null::text as fx_rate_date
-           from credit_notes c join invoices i on i.id = c.invoice_id where c.id = $1::uuid`, [docId]);
+    ? await sql.query<{ etims_number: string | null }>(`select etims_number from invoices where id = $1::uuid`, [docId])
+    : await sql.query<{ etims_number: string | null }>(`select etims_number from credit_notes where id = $1::uuid`, [docId]);
   const d = doc[0];
   return {
     /** The company's eTIMS mode today. */
@@ -840,8 +837,6 @@ export async function documentEtims(sql: Sql, docType: 'invoice' | 'credit_note'
     submission: rows[0] ? shapeSubmission(rows[0]) : null,
     /** The number from KRA's portal, recorded by hand. */
     manualNumber: d?.etims_number ?? null,
-    currency: d?.currency ?? 'KES',
-    rate: d?.fx_rate ? { rate: Number(d.fx_rate), source: d.fx_rate_source as 'entered' | 'cbk', date: d.fx_rate_date! } : null,
   };
 }
 
@@ -870,38 +865,6 @@ export async function setEtimsNumber(sql: Sql, deps: Deps, actor: Actor, docType
   );
   await auditRow(sql, actor.userId, 'etims.number_recorded', docType, docId, { document: rows[0].number, number, was: rows[0].etims_number });
   return documentEtims(sql, docType, docId);
-}
-
-const RATE = /^[0-9]{1,6}(\.[0-9]{1,6})?$/;
-
-/**
- * The rate an invoice in another currency is reported to KRA at, in KES per unit: typed in, or the
- * Central Bank's for the day as the person read it. Axyon never works one out.
- */
-export async function setEtimsRate(sql: Sql, deps: Deps, actor: Actor, invoiceId: string, input: { rate?: unknown; source?: unknown; date?: unknown }) {
-  assertCan(actor, 'invoices', 'create');
-  if (!isUuid(invoiceId)) throw notFound('Invoice');
-  const rate = typeof input?.rate === 'number' ? String(input.rate) : typeof input?.rate === 'string' ? input.rate.trim() : '';
-  if (!RATE.test(rate) || Number(rate) <= 0) throw badRequest('INVALID_RATE', 'Enter the rate as KES for one unit of the invoice’s currency, like 129.25');
-  if (input.source !== 'entered' && input.source !== 'cbk') throw badRequest('INVALID_RATE_SOURCE', 'Say where the rate is from: the Central Bank’s rate for the day, or your own');
-  await lockCompany(sql, actor.companyId);
-  const { rows } = await sql.query<{ number: string; currency: string; issue_date: string }>(`select number, currency, issue_date::text as issue_date from invoices where id = $1::uuid`, [invoiceId]);
-  const inv = rows[0];
-  if (!inv) throw notFound('Invoice');
-  if (inv.currency === 'KES') throw conflict('NO_RATE_NEEDED', `${inv.number} is in Kenya shillings, so it needs no rate. Nothing was changed.`);
-  const date = input.date === undefined || input.date === null ? inv.issue_date : assertDate(input.date, 'The rate’s date');
-  if (date > kenyaDate(deps.now())) throw badRequest('INVALID_DATE', 'The rate’s date can’t be in the future');
-  const { rows: sent } = await sql.query(`select 1 from etims_submissions where company_id = app_company_id() and kind = 'sale' and invoice_id = $1::uuid and status = 'sent'`, [invoiceId]);
-  if (sent.length) throw conflict('ETIMS_SENT', `KRA already has ${inv.number} at the rate it was sent with. Nothing was changed.`);
-  await sql.query(`update invoices set fx_rate = $2::numeric, fx_rate_source = $3, fx_rate_date = $4::date, fx_rate_by = $5::uuid where id = $1::uuid`,
-    [invoiceId, rate, input.source, date, actor.userId]);
-  // A sale waiting for its rate can go now.
-  await sql.query(
-    `update etims_submissions set next_attempt_at = $2::timestamptz where company_id = app_company_id() and invoice_id = $1::uuid and status = 'queued' and last_error_code = 'NEEDS_RATE'`,
-    [invoiceId, deps.now().toISOString()],
-  );
-  await auditRow(sql, actor.userId, 'etims.rate_recorded', 'invoice', invoiceId, { document: inv.number, currency: inv.currency, rate, source: input.source, date });
-  return documentEtims(sql, 'invoice', invoiceId);
 }
 
 // ------------------------------------------------------------------ the queue, listed
@@ -976,14 +939,6 @@ class BuildError extends Error {
 /** A line as the document keeps it. Goods carry their catalogue item (services/stock.ts); a credit note's line names the invoice line it credits. */
 interface DocLine { description: string; quantity?: number; net: number; vat: VatCode; vatMinor?: number; itemId?: string; sourceLine?: number }
 
-/** Cents in the document's currency as KES cents at a rate with up to six decimals, rounded half up. */
-function toKes(cents: number, rate: string | null): number {
-  if (rate === null) return cents;
-  const [whole, frac = ''] = rate.split('.');
-  const micro = BigInt(whole!) * 1_000_000n + BigInt(frac.padEnd(6, '0').slice(0, 6));
-  return Number((BigInt(cents) * micro + 500_000n) / 1_000_000n);
-}
-
 const money = (cents: number) => `${Math.floor(cents / 100).toLocaleString('en-KE')}.${String(cents % 100).padStart(2, '0')}`;
 
 interface Prepared {
@@ -1012,16 +967,17 @@ async function prepare(sql: Sql, deps: Deps, companyId: string, sub: SubmissionR
   const { rows: inv } = await sql.query<{
     number: string; issue_date: string; currency: string; lines: DocLine[]; client: string; client_details: { name?: string; kraPin?: string | null } | null;
     issuer_details: { tradingName?: string | null; legalName?: string | null; address?: string | null } | null; net_minor: string; vat_minor: string; gross_minor: string;
-    fx_rate: string | null; fx_rate_source: string | null; fx_rate_date: string | null; created_at: string;
+    fx_gross: string | null; fx_rate: string | null; fx_rate_source: string | null; fx_rate_date: string | null; created_at: string;
   }>(
     `select number, issue_date::text as issue_date, currency, lines, client, client_details, issuer_details, net_minor::text as net_minor, vat_minor::text as vat_minor,
-            gross_minor::text as gross_minor, fx_rate::text as fx_rate, fx_rate_source, fx_rate_date::text as fx_rate_date, to_json(created_at)#>>'{}' as created_at
+            gross_minor::text as gross_minor, fx_gross_minor::text as fx_gross, fx_rate_used::text as fx_rate, fx_rate_day::text as fx_rate_date,
+            (select x.source from fx_rates x where x.id = fx_rate_id) as fx_rate_source, to_json(created_at)#>>'{}' as created_at
        from invoices where id = $1::uuid`,
     [sub.invoice_id],
   );
   const invoice = inv[0];
   if (!invoice) throw new BuildError('NO_DOCUMENT', 'The invoice could not be found.');
-  let doc = { number: invoice.number, date: invoice.issue_date, lines: invoice.lines, net: Number(invoice.net_minor), vat: Number(invoice.vat_minor), gross: Number(invoice.gross_minor), at: invoice.created_at };
+  let doc = { number: invoice.number, date: invoice.issue_date, lines: invoice.lines, net: Number(invoice.net_minor), vat: Number(invoice.vat_minor), gross: Number(invoice.gross_minor), foreignGross: invoice.fx_gross, at: invoice.created_at };
   let orgInvcNo = 0;
   if (sub.kind === 'credit_note') {
     const { rows: sale } = await sql.query<{ status: string }>(
@@ -1030,21 +986,19 @@ async function prepare(sql: Sql, deps: Deps, companyId: string, sub: SubmissionR
     );
     if (sale[0]?.status !== 'sent') throw new BuildError('WAITING_FOR_SALE', `Waiting for ${invoice.number} to reach KRA first: a credit note names the sale it reduces.`, 5);
     orgInvcNo = Number(sub.org_invc_no);
-    const { rows: cn } = await sql.query<{ number: string; issue_date: string; lines: DocLine[]; net_minor: string; vat_minor: string; gross_minor: string; created_at: string }>(
-      `select number, issue_date::text as issue_date, lines, net_minor::text as net_minor, vat_minor::text as vat_minor, gross_minor::text as gross_minor,
+    const { rows: cn } = await sql.query<{ number: string; issue_date: string; lines: DocLine[]; net_minor: string; vat_minor: string; gross_minor: string; fx_gross: string | null; created_at: string }>(
+      `select number, fx_gross_minor::text as fx_gross, issue_date::text as issue_date, lines, net_minor::text as net_minor, vat_minor::text as vat_minor, gross_minor::text as gross_minor,
               to_json(created_at)#>>'{}' as created_at from credit_notes where id = $1::uuid`,
       [sub.credit_note_id],
     );
     if (!cn[0]) throw new BuildError('NO_DOCUMENT', 'The credit note could not be found.');
-    doc = { number: cn[0].number, date: cn[0].issue_date, lines: cn[0].lines, net: Number(cn[0].net_minor), vat: Number(cn[0].vat_minor), gross: Number(cn[0].gross_minor), at: cn[0].created_at };
+    doc = { number: cn[0].number, date: cn[0].issue_date, lines: cn[0].lines, net: Number(cn[0].net_minor), vat: Number(cn[0].vat_minor), gross: Number(cn[0].gross_minor), foreignGross: cn[0].fx_gross, at: cn[0].created_at };
   }
 
-  // Another currency goes to KRA in KES, at the rate on the invoice. Never a guessed one.
+  // KRA takes shillings, and shillings are what every document holds, whatever currency it was written in: they
+  // are sent as they stand. Nothing is multiplied here (the plan's review, must 2). A dollar document's own
+  // total, and the rate its shillings are at, go in the remark.
   const foreign = invoice.currency !== 'KES';
-  if (foreign && !invoice.fx_rate) {
-    throw new BuildError('NEEDS_RATE', `${invoice.number} is in ${invoice.currency}. KRA takes invoices in Kenya shillings: enter the rate on the invoice (your own, or the Central Bank’s for the day) and it will go.`);
-  }
-  const rate = foreign ? invoice.fx_rate : null;
 
   const { rows: company } = await sql.query<{ vat_registered: boolean }>(`select vat_registered from companies`);
   const vatRegistered = !!company[0]?.vat_registered;
@@ -1085,13 +1039,13 @@ async function prepare(sql: Sql, deps: Deps, companyId: string, sub: SubmissionR
       throw new BuildError('NEEDS_ITEM_CODES', `Line ${i + 1} (“${name.slice(0, 60)}”) has no KRA item code. Add KRA’s codes to it in Sales › Services, or ask the owner to set the default KRA item in Settings › eTIMS.`);
     }
     items.set(item.itemCode, item);
-    const grossKes = toKes(l.net, rate) + toKes(lineVat, rate);
+    const gross = l.net + lineVat;
     // Quantity and unit price only when they multiply back to the line exactly; otherwise one unit at the line's total.
     const q100 = Math.round((l.quantity ?? 1) * 100);
-    const exact = q100 > 0 && (grossKes * 100) % q100 === 0;
+    const exact = q100 > 0 && (gross * 100) % q100 === 0;
     return {
       itemCode: item.itemCode, itemClass: item.itemClass, name, pkgUnit: item.pkgUnit, qtyUnit: item.qtyUnit,
-      quantity: exact ? q100 / 100 : 1, unitPrice: exact ? (grossKes * 100) / q100 : grossKes, gross: grossKes, vat: toKes(lineVat, rate), taxType,
+      quantity: exact ? q100 / 100 : 1, unitPrice: exact ? (gross * 100) / q100 : gross, gross, vat: lineVat, taxType,
     };
   });
   // What goes to KRA is the document's own figures, to the cent.
@@ -1101,7 +1055,7 @@ async function prepare(sql: Sql, deps: Deps, companyId: string, sub: SubmissionR
   const pin = invoice.client_details?.kraPin?.trim().toUpperCase() ?? '';
   const reported = {
     currency: invoice.currency, net: lines.reduce((t, l) => t + l.gross - l.vat, 0), vat: lines.reduce((t, l) => t + l.vat, 0), gross: lines.reduce((t, l) => t + l.gross, 0),
-    ...(foreign ? { rate: Number(rate), rateSource: invoice.fx_rate_source, rateDate: invoice.fx_rate_date, documentGross: doc.gross } : {}),
+    ...(foreign ? { rate: invoice.fx_rate, rateSource: invoice.fx_rate_source, rateDate: invoice.fx_rate_date, documentGross: Number(doc.foreignGross) } : {}),
   };
   const sale: SaleInput = {
     traderNumber: doc.number,
@@ -1116,7 +1070,7 @@ async function prepare(sql: Sql, deps: Deps, companyId: string, sub: SubmissionR
     tradeName: invoice.issuer_details?.tradingName ?? invoice.issuer_details?.legalName ?? null,
     address: invoice.issuer_details?.address ?? null,
     remark: foreign
-      ? `${invoice.currency} ${money(doc.gross)} at ${Number(rate)} KES (${invoice.fx_rate_source === 'cbk' ? 'Central Bank of Kenya rate' : 'rate entered'} for ${invoice.fx_rate_date})`
+      ? `${invoice.currency} ${money(Number(doc.foreignGross))} at ${invoice.fx_rate} KES (${invoice.fx_rate_source === 'cbk' ? 'Central Bank of Kenya rate' : 'rate entered'} for ${invoice.fx_rate_date})`
       : null,
     lines,
     rates: { A: 0, B: vatRate(pack, 'standard') / 100, C: 0, D: 0, E: vatRate(pack, 'reduced') / 100 },

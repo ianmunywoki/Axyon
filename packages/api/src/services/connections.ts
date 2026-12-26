@@ -2,6 +2,7 @@ import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { conflict, notFound } from '../errors.js';
 import { audit } from './books.js';
+import { inDollars, listDollars, type ListDollars } from './fx-documents.js';
 import { assertCan, type Actor } from './permissions.js';
 import { createProject, type ProjectInput } from './projects.js';
 import { isUuid, kenyaDate } from './validate.js';
@@ -18,12 +19,12 @@ export const SHORT_LIST = 5;
 const OUTSTANDING = `(i.gross_minor - i.credited_minor - coalesce((select sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor)
     from receipts r where r.invoice_id = i.id and r.reversed_at is null), 0))`;
 
-type InvoiceRow = { id: string; number: string; issue_date: string; due_date: string; status: string; gross_minor: string; outstanding: string };
+type InvoiceRow = { id: string; number: string; issue_date: string; due_date: string; status: string; gross_minor: string; outstanding: string } & ListDollars;
 const invoiceItem = (today: string) => (r: InvoiceRow) => {
   const outstanding = r.status === 'void' ? 0 : Math.max(0, Number(r.outstanding));
   return {
     id: r.id, number: r.number, issueDate: r.issue_date, dueDate: r.due_date, status: r.status,
-    gross: Number(r.gross_minor), outstanding, overdue: outstanding > 0 && r.due_date < today,
+    gross: Number(r.gross_minor), outstanding, overdue: outstanding > 0 && r.due_date < today, ...inDollars(r),
   };
 };
 
@@ -122,7 +123,7 @@ export async function clientConnections(sql: Sql, deps: Deps, actor: Actor, clie
     };
 
     const { rows: invoices } = await sql.query<InvoiceRow>(
-      `select i.id, i.number, i.issue_date::text as issue_date, i.due_date::text as due_date, i.status, i.gross_minor::text as gross_minor, ${OUTSTANDING}::text as outstanding
+      `select ${listDollars('i')}, i.id, i.number, i.issue_date::text as issue_date, i.due_date::text as due_date, i.status, i.gross_minor::text as gross_minor, ${OUTSTANDING}::text as outstanding
          from invoices i where i.client_id = $1::uuid order by i.issue_date desc, i.number desc limit $2::int`,
       [clientId, SHORT_LIST],
     );
@@ -215,7 +216,7 @@ export async function projectConnections(sql: Sql, deps: Deps, actor: Actor, pro
   if (actor.can('invoices', 'view')) {
     // The project's invoices: those made from its time, and the one its deal's quote became.
     const { rows } = await sql.query<InvoiceRow & { source: string }>(
-      `select i.id, i.number, i.issue_date::text as issue_date, i.due_date::text as due_date, i.status, i.gross_minor::text as gross_minor,
+      `select ${listDollars('i')}, i.id, i.number, i.issue_date::text as issue_date, i.due_date::text as due_date, i.status, i.gross_minor::text as gross_minor,
               ${OUTSTANDING}::text as outstanding,
               case when exists (select 1 from time_bills b where b.invoice_id = i.id and b.project_id = $1::uuid) then 'time' else 'quote' end as source
          from invoices i

@@ -3,6 +3,7 @@ import { matchReceipt, receiptEntry, type Invoice, type ReceiptMatch } from '@ax
 import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { ApiError, badRequest, conflict, forbidden, notFound } from '../errors.js';
+import { dollarsNotPaidYet } from './fx-documents.js';
 import { newToken, tokenHash } from '../security/crypto.js';
 import { addArrivalEvent, allocate, arrivalByRef, cleanRef, createArrival, refScope, type RefKind, arrivalElsewhere } from './arrivals.js';
 import { addEvent, nextNumber, ruleDate } from './documents.js';
@@ -246,14 +247,16 @@ interface InvoiceState {
   gross: number;
   outstanding: number;
   ownerId: string;
+  /** Paystack and M-Pesa take shillings, so an invoice in dollars is never paid online. */
+  currency: string;
 }
 
 async function invoiceState(sql: Sql, invoiceId: string, forUpdate = false): Promise<InvoiceState> {
   const { rows } = await sql.query<{
     id: string; number: string; issue_date: string; status: string; client_id: string | null; client_details: { code?: string; email?: string | null } | null;
-    client: string; lines: Invoice['lines']; created_by: string; gross: string; settled: string; owner: string;
+    client: string; lines: Invoice['lines']; created_by: string; gross: string; settled: string; owner: string; currency: string;
   }>(
-    `select i.id, i.number, i.issue_date::text as issue_date, i.status, i.client_id, i.client_details, i.client, i.lines, i.created_by,
+    `select i.currency, i.id, i.number, i.issue_date::text as issue_date, i.status, i.client_id, i.client_details, i.client, i.lines, i.created_by,
             i.gross_minor::text as gross,
             (i.credited_minor + coalesce((select sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor) from receipts r where r.invoice_id = i.id and r.reversed_at is null), 0))::text as settled,
             (select owner_user_id from companies where id = i.company_id)::text as owner
@@ -265,11 +268,11 @@ async function invoiceState(sql: Sql, invoiceId: string, forUpdate = false): Pro
   return {
     id: r.id, number: r.number, issueDate: r.issue_date, status: r.status, clientId: r.client_id,
     clientCode: r.client_details?.code ?? r.client, clientEmail: r.client_details?.email ?? null,
-    lines: r.lines, createdBy: r.created_by, gross: Number(r.gross), outstanding: Math.max(0, Number(r.gross) - Number(r.settled)), ownerId: r.owner,
+    lines: r.lines, createdBy: r.created_by, gross: Number(r.gross), outstanding: Math.max(0, Number(r.gross) - Number(r.settled)), ownerId: r.owner, currency: r.currency,
   };
 }
 
-const payable = (inv: InvoiceState) => inv.outstanding > 0 && inv.status !== 'void' && inv.status !== 'credited';
+const payable = (inv: InvoiceState) => inv.currency === 'KES' && inv.outstanding > 0 && inv.status !== 'void' && inv.status !== 'credited';
 
 /** What the client's page offers: which ways to pay, and how much. */
 export async function publicPayOptions(deps: Deps, token: string) {
@@ -287,7 +290,7 @@ export async function publicPayOptions(deps: Deps, token: string) {
     );
     return { open: open.map((r) => r.id), body: {
       amount,
-      currency: 'KES',
+      currency: inv.currency,
       paystack: !!s?.paystack_enabled && amount > 0,
       mpesa: !!s?.mpesa_enabled && amount > 0,
       // M-Pesa takes whole shillings: a balance with cents is rounded up, and the cents kept as credit.
@@ -309,6 +312,7 @@ export async function startPaystack(deps: Deps, token: string, input: { email?: 
     const s = await settingsRow(sql);
     if (!s?.paystack_enabled || !s.paystack_secret_sealed) throw notFound('Payment option');
     const inv = await invoiceState(sql, t.invoiceId, true);
+    if (inv.currency !== 'KES') throw dollarsNotPaidYet(inv.number);
     if (!payable(inv)) throw conflict('NOTHING_TO_PAY', 'This invoice has nothing left to pay');
     const typed = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
     const email = typed || inv.clientEmail || '';
@@ -600,6 +604,7 @@ export async function startMpesa(deps: Deps, token: string, input: { phone?: unk
     const keys = mpesaKeys(deps, t.companyId, s);
     if (!keys) throw notFound('Payment option');
     const inv = await invoiceState(sql, t.invoiceId, true);
+    if (inv.currency !== 'KES') throw dollarsNotPaidYet(inv.number);
     if (!payable(inv)) throw conflict('NOTHING_TO_PAY', 'This invoice has nothing left to pay');
     const { rows: open } = await sql.query<{ id: string; created_at: string }>(
       `select id, created_at::text as created_at from payment_attempts where invoice_id = $1::uuid and provider = 'mpesa' and status in ('created', 'pending')`,

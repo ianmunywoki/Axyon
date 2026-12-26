@@ -1,10 +1,12 @@
-import { chargesVat } from '@axyon/ledger';
+import { chargesVat, dollarTotals } from '@axyon/ledger';
 import type { Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, notFound } from '../errors.js';
 import { ledgerFor, audit, lockCompany } from './books.js';
 import { clientForInvoice } from './clients.js';
 import { assertMayChargeVat, cleanLines, lineTotals, type CleanLine } from './documents.js';
+import { currencyOn } from './fx.js';
+import { assertDollarsOn, cleanCurrency } from './fx-documents.js';
 import { createInvoice, type CreateInvoiceInput } from './invoicing.js';
 import { assertCan, type Actor } from './permissions.js';
 import { addDays, assertDate, isUuid, kenyaDate, optionalText } from './validate.js';
@@ -84,13 +86,19 @@ export interface ScheduleInput {
   times?: unknown;
   /** The invoice this schedule repeats, if made from one. */
   fromInvoiceId?: unknown;
+  /** KES unless said. A schedule in USD holds dollars alone: its shillings are worked out on the day each draft is issued. */
+  currency?: unknown;
 }
+
+/** A line of a repeating invoice in dollars: no shillings on it, and no VAT until its day. */
+type RepeatingLine = CleanLine & { fx?: { rate?: number; net: number } };
 
 interface ScheduleRow {
   id: string;
   client_id: string;
   client_name: string;
-  lines: CleanLine[];
+  lines: RepeatingLine[];
+  currency: string;
   terms_days: number;
   po_number: string | null;
   notes: string | null;
@@ -109,7 +117,7 @@ interface ScheduleRow {
   ready: number;
 }
 
-const SCHEDULE_COLUMNS = `r.id, r.client_id, c.name as client_name, r.lines, r.terms_days, r.po_number, r.notes, r.frequency, r.day_of_month, r.last_day,
+const SCHEDULE_COLUMNS = `r.id, r.client_id, c.name as client_name, r.lines, r.currency, r.terms_days, r.po_number, r.notes, r.frequency, r.day_of_month, r.last_day,
   r.start_date::text as start_date, r.end_date::text as end_date, r.max_count, r.next_date::text as next_date, r.made_count, r.status,
   r.source_invoice_id, r.created_at::text as created_at, u.display_name as creator,
   (select count(*)::int from recurring_invoice_drafts d where d.schedule_id = r.id and d.status = 'ready') as ready`;
@@ -118,8 +126,14 @@ const SCHEDULE_FROM = `from recurring_invoices r join clients c on c.id = r.clie
 /** It charges VAT and the company isn't registered: the schedule makes no draft, and a draft made before can't be issued as it is. The pages say so. */
 const waitsForVat = (actor: Actor, lines: CleanLine[]) => !actor.vatRegistered && lines.some((l) => chargesVat(l.vat));
 
-function scheduleView(actor: Actor, r: ScheduleRow, today: string) {
-  const totals = lineTotals(r.lines, r.next_date ?? today);
+/** What the lines come to in their own currency. For dollars that is all there is: `net`, `vat` and `gross` say nothing of shillings, and `foreign` has them. */
+function repeatingTotals(r: { lines: RepeatingLine[]; currency: string }, date: string) {
+  if (r.currency === 'KES') return lineTotals(r.lines, date);
+  return { net: null, vat: null, gross: null, currency: 'USD' as const, foreign: dollarTotals(r.lines, date) };
+}
+
+function scheduleView(actor: Actor, r: ScheduleRow, today: string, dollarsOn: boolean) {
+  const totals = repeatingTotals(r, r.next_date ?? today);
   return {
     id: r.id,
     clientId: r.client_id,
@@ -138,13 +152,13 @@ function scheduleView(actor: Actor, r: ScheduleRow, today: string) {
     poNumber: r.po_number,
     notes: r.notes,
     lines: r.lines,
-    net: totals.net,
-    vat: totals.vat,
-    gross: totals.gross,
+    ...totals,
     fromInvoiceId: r.source_invoice_id,
     createdBy: r.creator,
     createdAt: r.created_at,
     waitsForVat: r.status !== 'ended' && waitsForVat(actor, r.lines),
+    /** Dollars are off: it makes no draft and keeps its date, until they are on again. */
+    ...(r.currency !== 'KES' && r.status !== 'ended' && !dollarsOn ? { waitsForDollars: true } : {}),
   };
 }
 
@@ -165,8 +179,11 @@ export async function createSchedule(sql: Sql, deps: Deps, actor: Actor, input: 
   if (!input || typeof input !== 'object') throw badRequest('INVALID_FIELD', 'Send the schedule');
   const client = await clientForInvoice(sql, input.clientId);
   const ledger = await ledgerFor(sql, actor.companyId);
-  const lines = cleanLines(ledger, input.lines);
-  assertMayChargeVat(actor, lines);
+  const cleaned = cleanLines(ledger, input.lines);
+  assertMayChargeVat(actor, cleaned);
+  const currency = cleanCurrency(input.currency);
+  if (currency !== 'KES') await assertDollarsOn(sql);
+  const lines = currency === 'KES' ? cleaned : cleaned.map(({ net, rate, ...l }) => ({ ...l, fx: { ...(rate === undefined ? {} : { rate }), net } }));
   const termsDays = input.termsDays ?? client.paymentTermsDays;
   if (typeof termsDays !== 'number' || !Number.isInteger(termsDays) || termsDays < 0 || termsDays > 365) {
     throw badRequest('INVALID_TERMS', 'Payment terms are between 0 and 365 days');
@@ -207,10 +224,10 @@ export async function createSchedule(sql: Sql, deps: Deps, actor: Actor, input: 
   const id = deps.newId();
   await sql.query(
     `insert into recurring_invoices (id, company_id, client_id, lines, terms_days, po_number, notes, frequency, day_of_month, last_day,
-                                     start_date, end_date, max_count, next_date, source_invoice_id, created_by)
-     values ($1::uuid, $2::uuid, $3::uuid, $4::jsonb, $5::int, $6, $7, $8, $9::smallint, $10, $11::date, $12::date, $13::int, $14::date, $15::uuid, $16::uuid)`,
+                                     start_date, end_date, max_count, next_date, source_invoice_id, created_by, currency)
+     values ($1::uuid, $2::uuid, $3::uuid, $4::jsonb, $5::int, $6, $7, $8, $9::smallint, $10, $11::date, $12::date, $13::int, $14::date, $15::uuid, $16::uuid, $17)`,
     [id, actor.companyId, client.id, JSON.stringify(lines), termsDays, poNumber, notes, frequency, rule.day, rule.lastDay,
-      startDate, endDate, times, first, fromInvoiceId, actor.userId],
+      startDate, endDate, times, first, fromInvoiceId, actor.userId, currency],
   );
   await audit(sql, actor, 'recurring.created', 'recurring_invoice', id, { client: client.name, frequency, first, endDate, times, fromInvoiceId });
   await makeDueDrafts(sql, today, id);
@@ -231,7 +248,8 @@ export async function listSchedules(sql: Sql, deps: Deps, actor: Actor) {
     `select ${SCHEDULE_COLUMNS} ${SCHEDULE_FROM}
       order by (r.status = 'ended'), r.next_date nulls last, c.name limit 500`,
   );
-  return rows.map((r) => scheduleView(actor, r, today));
+  const on = await currencyOn(sql);
+  return rows.map((r) => scheduleView(actor, r, today, on));
 }
 
 /** One schedule and its history: every draft it made, and the invoice each became. */
@@ -245,7 +263,7 @@ export async function getSchedule(sql: Sql, deps: Deps, actor: Actor, id: string
     [r.id],
   );
   return {
-    ...scheduleView(actor, r, kenyaDate(deps.now())),
+    ...scheduleView(actor, r, kenyaDate(deps.now()), await currencyOn(sql)),
     history: rows.map((d) => ({ id: d.id, date: d.run_date, status: d.status, invoiceId: d.invoice_id, invoiceNumber: d.number, madeAt: d.made_at, decidedBy: d.decider, decidedAt: d.decided_at })),
   };
 }
@@ -314,11 +332,13 @@ export async function endSchedule(sql: Sql, deps: Deps, actor: Actor, id: string
  * A schedule that charges VAT makes none while the company isn't registered for it: it stays due, and Home and the Repeating page say so.
  */
 export async function makeDueDrafts(sql: Sql, today: string, scheduleId?: string): Promise<number> {
-  const { rows } = await sql.query<{ id: string; client_id: string; lines: unknown; terms_days: number; po_number: string | null; notes: string | null; frequency: Frequency; day_of_month: number | null; last_day: boolean; end_date: string | null; max_count: number | null; made_count: number; next_date: string }>(
-    `select id, client_id, lines, terms_days, po_number, notes, frequency, day_of_month, last_day, end_date::text as end_date, max_count, made_count, next_date::text as next_date
+  const { rows } = await sql.query<{ id: string; client_id: string; lines: unknown; currency: string; terms_days: number; po_number: string | null; notes: string | null; frequency: Frequency; day_of_month: number | null; last_day: boolean; end_date: string | null; max_count: number | null; made_count: number; next_date: string }>(
+    `select id, client_id, lines, currency, terms_days, po_number, notes, frequency, day_of_month, last_day, end_date::text as end_date, max_count, made_count, next_date::text as next_date
        from recurring_invoices
       where status = 'active' and next_date <= $1::date and ($2::uuid is null or id = $2::uuid)
         and (app_vat_registered() or not lines_charge_vat(lines))
+        -- One in dollars while dollars are off waits and keeps its date; the others carry on.
+        and currency_is_on(currency)
       order by next_date, id
       for update`,
     [today, scheduleId ?? null],
@@ -332,11 +352,11 @@ export async function makeDueDrafts(sql: Sql, today: string, scheduleId?: string
       if (r.end_date !== null && next > r.end_date) break;
       if (r.max_count !== null && count >= r.max_count) break;
       const ins = await sql.query<{ id: string }>(
-        `insert into recurring_invoice_drafts (company_id, schedule_id, run_date, client_id, lines, terms_days, po_number, notes)
-         values (app_company_id(), $1::uuid, $2::date, $3::uuid, $4::jsonb, $5::int, $6, $7)
+        `insert into recurring_invoice_drafts (company_id, schedule_id, run_date, client_id, lines, terms_days, po_number, notes, currency)
+         values (app_company_id(), $1::uuid, $2::date, $3::uuid, $4::jsonb, $5::int, $6, $7, $8)
          on conflict (company_id, schedule_id, run_date) do nothing
          returning id`,
-        [r.id, next, r.client_id, JSON.stringify(r.lines), r.terms_days, r.po_number, r.notes],
+        [r.id, next, r.client_id, JSON.stringify(r.lines), r.terms_days, r.po_number, r.notes, r.currency],
       );
       count += 1;
       if (ins.rows[0]) {
@@ -369,7 +389,8 @@ interface DraftRow {
   run_date: string;
   client_id: string;
   client_name: string;
-  lines: CleanLine[];
+  lines: RepeatingLine[];
+  currency: string;
   terms_days: number;
   po_number: string | null;
   notes: string | null;
@@ -378,16 +399,16 @@ interface DraftRow {
   frequency: Frequency;
 }
 
-const DRAFT_SELECT = `select d.id, d.schedule_id, d.run_date::text as run_date, d.client_id, c.name as client_name, d.lines, d.terms_days, d.po_number, d.notes,
+const DRAFT_SELECT = `select d.id, d.schedule_id, d.run_date::text as run_date, d.client_id, c.name as client_name, d.lines, d.currency, d.terms_days, d.po_number, d.notes,
        d.status, d.invoice_id, r.frequency
   from recurring_invoice_drafts d join clients c on c.id = d.client_id join recurring_invoices r on r.id = d.schedule_id`;
 
 function draftView(actor: Actor, d: DraftRow) {
-  const t = lineTotals(d.lines, d.run_date);
+  const t = repeatingTotals(d, d.run_date);
   return {
     id: d.id, scheduleId: d.schedule_id, date: d.run_date, clientId: d.client_id, client: d.client_name, frequency: d.frequency,
     lines: d.lines, termsDays: d.terms_days, poNumber: d.po_number, notes: d.notes, status: d.status, invoiceId: d.invoice_id,
-    net: t.net, vat: t.vat, gross: t.gross, waitsForVat: d.status === 'ready' && waitsForVat(actor, d.lines),
+    ...t, waitsForVat: d.status === 'ready' && waitsForVat(actor, d.lines),
   };
 }
 
@@ -408,8 +429,8 @@ export async function getDraft(sql: Sql, actor: Actor, id: string) {
 
 async function readyDraft(sql: Sql, id: string) {
   if (!isUuid(id)) throw notFound('Draft');
-  const { rows } = await sql.query<{ id: string; schedule_id: string; run_date: string; status: string }>(
-    `select id, schedule_id, run_date::text as run_date, status from recurring_invoice_drafts where id = $1::uuid for update`,
+  const { rows } = await sql.query<{ id: string; schedule_id: string; run_date: string; status: string; currency: string }>(
+    `select id, schedule_id, run_date::text as run_date, status, currency from recurring_invoice_drafts where id = $1::uuid for update`,
     [id],
   );
   if (!rows[0]) throw notFound('Draft');
@@ -425,7 +446,8 @@ export async function issueDraft(sql: Sql, deps: Deps, actor: Actor, id: string,
   assertCan(actor, 'invoices', 'create');
   await lockCompany(sql, actor.companyId);
   const d = await readyDraft(sql, id);
-  const invoice = await createInvoice(sql, deps, actor, input);
+  if (input?.currency !== undefined && cleanCurrency(input.currency) !== d.currency) throw badRequest('INVALID_CURRENCY', `This draft is in ${d.currency}, and is issued in it. For another currency, skip it and make an invoice.`);
+  const invoice = await createInvoice(sql, deps, actor, { ...input, currency: d.currency });
   await sql.query(
     `update recurring_invoice_drafts set status = 'issued', invoice_id = $2::uuid, decided_by = $3::uuid, decided_at = now() where id = $1::uuid`,
     [d.id, invoice.id, actor.userId],
@@ -444,11 +466,13 @@ export async function skipDraft(sql: Sql, actor: Actor, id: string) {
 }
 
 /** For Home's Needs attention: drafts ready to check, and what they come to. */
-export async function readyDraftsSummary(sql: Sql): Promise<{ count: number; amount: number }> {
-  const { rows } = await sql.query<{ lines: CleanLine[]; run_date: string }>(
-    `select lines, run_date::text as run_date from recurring_invoice_drafts where status = 'ready' limit 500`,
+export async function readyDraftsSummary(sql: Sql): Promise<{ count: number; amount: number; foreignAmount?: number }> {
+  const { rows } = await sql.query<{ lines: RepeatingLine[]; run_date: string; currency: string }>(
+    `select lines, currency, run_date::text as run_date from recurring_invoice_drafts where status = 'ready' limit 500`,
   );
-  return { count: rows.length, amount: rows.reduce((t, r) => t + lineTotals(r.lines, r.run_date).gross, 0) };
+  const inKes = rows.filter((r) => r.currency === 'KES');
+  const foreignAmount = rows.filter((r) => r.currency !== 'KES').reduce((t, r) => t + dollarTotals(r.lines, r.run_date).gross, 0);
+  return { count: rows.length, amount: inKes.reduce((t, r) => t + lineTotals(r.lines, r.run_date).gross, 0), ...(foreignAmount > 0 ? { foreignAmount } : {}) };
 }
 
 // ------------------------------------------------------------- scheduler

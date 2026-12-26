@@ -5,6 +5,7 @@ import { catalogueKra } from './etims.js';
 import { badRequest, conflict, notFound } from '../errors.js';
 import { audit, lockCompany } from './books.js';
 import { emailFree } from './contacts.js';
+import { assertDollarsOn, cleanCurrency, dollarsOwed, inDollars, listDollars, type ListDollars } from './fx-documents.js';
 import { assertCan, type Actor } from './permissions.js';
 import { EMAIL, KRA_PIN, assertAmount, isUuid, kenyaDate, optionalBool, optionalText } from './validate.js';
 
@@ -27,6 +28,8 @@ export interface ClientInput {
   /** Year the client first worked with the company. Defaults to this year; earlier years are for clients brought in from before Axyon. */
   joinedYear?: number;
   archived?: boolean;
+  /** What a new document for them starts in: KES, or USD while it is on. */
+  defaultCurrency?: string;
   /** Changing only: the contact, email and phone the form was opened with, so an old form never writes over a new main contact. */
   was?: { contactName?: string | null; email?: string | null; phone?: string | null };
 }
@@ -50,6 +53,8 @@ export interface Client {
   notes: string | null;
   archived: boolean;
   createdAt: string;
+  /** What a new document for them starts in, said only where it isn't shillings. */
+  defaultCurrency?: 'USD';
 }
 
 export interface ClientSummary extends Client {
@@ -61,12 +66,12 @@ export interface ClientSummary extends Client {
 
 const CLIENT_COLUMNS = `c.id, c.code, c.joined_year, c.name, c.country, c.kra_pin, c.tax_id, c.email, c.phone, c.address, c.contact_name,
   c.payment_terms_days, c.default_division, c.withholds_income_tax, c.withholds_vat, c.notes, c.archived_at is not null as archived,
-  c.created_at::text as created_at`;
+  c.created_at::text as created_at, c.default_currency`;
 
 type ClientRow = {
   id: string; code: string; joined_year: number; name: string; country: string; kra_pin: string | null; tax_id: string | null;
   email: string | null; phone: string | null; address: string | null; contact_name: string | null; payment_terms_days: number;
-  default_division: string | null; withholds_income_tax: boolean; withholds_vat: boolean; notes: string | null; archived: boolean; created_at: string;
+  default_division: string | null; withholds_income_tax: boolean; withholds_vat: boolean; notes: string | null; archived: boolean; created_at: string; default_currency: string;
 };
 
 const toClient = (r: ClientRow): Client => ({
@@ -88,6 +93,7 @@ const toClient = (r: ClientRow): Client => ({
   notes: r.notes,
   archived: r.archived,
   createdAt: r.created_at,
+  ...(r.default_currency === 'USD' ? { defaultCurrency: 'USD' as const } : {}),
 });
 
 /** Check and tidy client fields. `current` is set when editing, so missing fields keep their value. */
@@ -159,7 +165,10 @@ export async function createClient(sql: Sql, deps: Deps, actor: Actor, input: Cl
     throw badRequest('INVALID_JOINED_YEAR', `The year a client joined is between 1990 and ${thisYear}`);
   }
 
+  const currency = cleanCurrency(input?.defaultCurrency);
+
   await lockCompany(sql, actor.companyId);
+  if (currency !== 'KES') await assertDollarsOn(sql);
   await duplicatePin(sql, c.kraPin);
   const { rows: seqRows } = await sql.query<{ next: number }>(
     `select (coalesce(max(seq), 0) + 1)::int as next from clients where joined_year = $1::int`,
@@ -172,10 +181,10 @@ export async function createClient(sql: Sql, deps: Deps, actor: Actor, input: Cl
   try {
     await sql.query(
       `insert into clients (id, company_id, code, joined_year, seq, name, country, kra_pin, tax_id, email, phone, address, contact_name,
-                            payment_terms_days, default_division, withholds_income_tax, withholds_vat, notes, created_by)
-       values ($1::uuid, $2::uuid, $3, $4::int, $5::int, $6, $7, $8, $9, $10, $11, $12, $13, $14::int, $15, $16, $17, $18, $19::uuid)`,
+                            payment_terms_days, default_division, withholds_income_tax, withholds_vat, notes, created_by, default_currency)
+       values ($1::uuid, $2::uuid, $3, $4::int, $5::int, $6, $7, $8, $9, $10, $11, $12, $13, $14::int, $15, $16, $17, $18, $19::uuid, $20)`,
       [id, actor.companyId, code, year, seq, c.name, c.country, c.kraPin, c.taxId, c.email, c.phone, c.address, c.contactName,
-        c.paymentTermsDays, c.defaultDivision, c.withholdsIncomeTax, c.withholdsVat, c.notes, actor.userId],
+        c.paymentTermsDays, c.defaultDivision, c.withholdsIncomeTax, c.withholdsVat, c.notes, actor.userId, currency],
     );
   } catch (err) {
     if (pgCode(err) === '23505') throw conflict('DUPLICATE_KRA_PIN', `A client with KRA PIN ${c.kraPin} already exists`);
@@ -218,6 +227,9 @@ export async function updateClient(sql: Sql, actor: Actor, id: string, input: Cl
   // The client's email is its main contact's (services/contacts.ts): never one another of its people already has.
   if (c.email && c.email !== current.email) await emailFree(sql, id, c.email, 'primary');
   const archived = optionalBool(input?.archived, 'Archived') ?? current.archived;
+  const was = current.defaultCurrency ?? 'KES';
+  const currency = input?.defaultCurrency === undefined ? was : cleanCurrency(input.defaultCurrency);
+  if (currency !== 'KES' && currency !== was) await assertDollarsOn(sql);
   try {
     await sql.query(
       `update clients set name = $2, country = $3, kra_pin = $4, tax_id = $5, email = $6, phone = $7, address = $8, contact_name = $9,
@@ -238,6 +250,10 @@ export async function updateClient(sql: Sql, actor: Actor, id: string, input: Cl
       .filter((k) => (current as unknown as Record<string, unknown>)[k] !== after[k])
       .map((k) => [k, { from: (current as unknown as Record<string, unknown>)[k] ?? null, to: after[k] ?? null }]),
   );
+  if (currency !== was) {
+    await sql.query(`update clients set default_currency = $2 where id = $1::uuid`, [id, currency]);
+    changes.defaultCurrency = { from: was, to: currency };
+  }
   await audit(sql, actor, 'client.updated', 'client', id, { code: current.code, changes });
   return getClientRecord(sql, id);
 }
@@ -278,7 +294,7 @@ export async function listClients(sql: Sql, deps: Deps, actor: Actor, opts: { q?
   }));
 }
 
-type InvRow = { id: string; number: string; issue_date: string; due_date: string; status: string; gross_minor: string; settled: string };
+type InvRow = { id: string; number: string; issue_date: string; due_date: string; status: string; gross_minor: string; settled: string } & ListDollars;
 
 /** One client with their invoices, payments and a running statement. */
 export async function getClient(sql: Sql, deps: Deps, actor: Actor, id: string) {
@@ -287,7 +303,7 @@ export async function getClient(sql: Sql, deps: Deps, actor: Actor, id: string) 
   const today = kenyaDate(deps.now());
   // Invoices and payments are shown only to people allowed to see them.
   const { rows: invoices } = !actor.can('invoices', 'view') ? { rows: [] as InvRow[] } : await sql.query<InvRow>(
-    `select i.id, i.number, i.issue_date::text as issue_date, i.due_date::text as due_date, i.status, i.gross_minor::text as gross_minor,
+    `select ${listDollars('i')}, i.id, i.number, i.issue_date::text as issue_date, i.due_date::text as due_date, i.status, i.gross_minor::text as gross_minor,
             (i.credited_minor + coalesce((select sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor) from receipts r where r.invoice_id = i.id and r.reversed_at is null), 0))::text as settled
        from invoices i where i.client_id = $1::uuid
       order by i.issue_date desc, i.number desc`,
@@ -319,7 +335,7 @@ export async function getClient(sql: Sql, deps: Deps, actor: Actor, id: string) 
   const list = invoices.map((r) => {
     const gross = Number(r.gross_minor);
     const outstanding = r.status === 'void' ? 0 : Math.max(0, gross - Number(r.settled));
-    return { id: r.id, number: r.number, issueDate: r.issue_date, dueDate: r.due_date, status: r.status, gross, outstanding, overdue: outstanding > 0 && r.due_date < today };
+    return { id: r.id, number: r.number, issueDate: r.issue_date, dueDate: r.due_date, status: r.status, gross, outstanding, overdue: outstanding > 0 && r.due_date < today, ...inDollars(r) };
   });
   const live = list.filter((i) => i.status !== 'void' && i.status !== 'credited');
   return {
@@ -332,6 +348,7 @@ export async function getClient(sql: Sql, deps: Deps, actor: Actor, id: string) 
       withheld: payments ? payments.reduce((t, p) => t + p.withheldIncomeTax + p.withheldVat, 0) : undefined,
       owed: live.reduce((t, i) => t + i.outstanding, 0),
       overdue: live.filter((i) => i.overdue).reduce((t, i) => t + i.outstanding, 0),
+      ...dollarsOwed(live),
     },
   };
 }

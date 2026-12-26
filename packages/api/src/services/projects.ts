@@ -4,6 +4,7 @@ import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
 import { fileIds, postDrafts } from './attachments.js';
 import { audit, lockCompany } from './books.js';
+import { cleanCurrency } from './fx-documents.js';
 import { createInvoice, type CreateInvoiceInput } from './invoicing.js';
 import { assertCan, type Actor } from './permissions.js';
 import { MAX_AMOUNT, addDays, assertDate, isUuid, kenyaDate, optionalBool, optionalText } from './validate.js';
@@ -786,6 +787,7 @@ export async function invoiceTimeBill(sql: Sql, deps: Deps, actor: Actor, id: st
   if (!rows[0]) throw notFound('Draft invoice');
   if (rows[0].status !== 'draft') throw conflict('ALREADY_INVOICED', 'This time has already been invoiced');
   // The client is the project's, whatever the request says.
+  if (cleanCurrency(input?.currency) !== 'KES') throw unprocessable('TIME_IN_SHILLINGS', 'Time is charged at rates in shillings, so its invoice is in KES. Nothing was issued.');
   const invoice = await createInvoice(sql, deps, actor, { ...(input ?? {}), clientId: rows[0].client_id } as CreateInvoiceInput);
   try {
     await sql.query(`update time_bills set status = 'invoiced', invoice_id = $2::uuid where id = $1::uuid`, [id, invoice.id]);

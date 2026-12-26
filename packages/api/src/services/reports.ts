@@ -413,8 +413,10 @@ type CashApart = Pick<CashPeriod, 'untraced' | 'stock' | 'moneyIn'>;
 export async function agedReceivables(sql: Sql, deps: Deps, actor: Actor, opts: { asOf?: string } = {}) {
   assertCan(actor, 'reports', 'view');
   const asOf = opts.asOf ? assertDate(opts.asOf, 'Date') : kenyaDate(deps.now());
-  const { rows } = await sql.query<{ id: string; number: string; client: string; client_id: string | null; code: string | null; due_date: string; gross_minor: string; settled: string }>(
-    `select i.id, i.number, i.client, i.client_id, i.client_details->>'code' as code, i.due_date::text as due_date, i.gross_minor::text as gross_minor,
+  const { rows } = await sql.query<{ id: string; number: string; client: string; client_id: string | null; code: string | null; due_date: string; gross_minor: string; settled: string; dollars: { owed: number } | null }>(
+    // What was owed in dollars on that day: the invoice's, less its credit notes up to then.
+    `select case when i.currency <> 'KES' then json_build_object('owed', i.fx_gross_minor - coalesce((select sum(c.fx_gross_minor) from credit_notes c where c.invoice_id = i.id and c.issue_date <= $1::date), 0)) end as dollars,
+            i.id, i.number, i.client, i.client_id, i.client_details->>'code' as code, i.due_date::text as due_date, i.gross_minor::text as gross_minor,
             (coalesce((select sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor) from receipts r
                         where r.invoice_id = i.id and r.receipt_date <= $1::date and r.reversed_at is null), 0)
              + coalesce((select sum(c.gross_minor) from credit_notes c where c.invoice_id = i.id and c.issue_date <= $1::date), 0))::text as settled
@@ -433,7 +435,7 @@ export async function agedReceivables(sql: Sql, deps: Deps, actor: Actor, opts: 
     return 'd90plus';
   };
   const empty = () => Object.fromEntries(BUCKETS.map((b) => [b, 0])) as Record<Bucket, number>;
-  const byClient = new Map<string, { clientId: string | null; code: string | null; name: string; buckets: Record<Bucket, number>; total: number; invoices: { id: string; number: string; dueDate: string; outstanding: number; bucket: Bucket }[] }>();
+  const byClient = new Map<string, { clientId: string | null; code: string | null; name: string; buckets: Record<Bucket, number>; total: number; invoices: { id: string; number: string; dueDate: string; outstanding: number; foreignOutstanding?: number; bucket: Bucket }[] }>();
   const totals = empty();
   for (const r of rows) {
     const outstanding = Number(r.gross_minor) - Number(r.settled);
@@ -443,12 +445,13 @@ export async function agedReceivables(sql: Sql, deps: Deps, actor: Actor, opts: 
     const b = bucketOf(r.due_date);
     entry.buckets[b] += outstanding;
     entry.total += outstanding;
-    entry.invoices.push({ id: r.id, number: r.number, dueDate: r.due_date, outstanding, bucket: b });
+    entry.invoices.push({ id: r.id, number: r.number, dueDate: r.due_date, outstanding, ...(r.dollars ? { foreignOutstanding: Number(r.dollars.owed) } : {}), bucket: b });
     totals[b] += outstanding;
     byClient.set(key, entry);
   }
   const clients = [...byClient.values()].sort((a, b) => b.total - a.total);
-  return { asOf, clients, totals, total: Object.values(totals).reduce((t, v) => t + v, 0) };
+  const foreignTotal = clients.reduce((t, c) => t + c.invoices.reduce((x, i) => x + (i.foreignOutstanding ?? 0), 0), 0);
+  return { asOf, clients, totals, total: Object.values(totals).reduce((t, v) => t + v, 0), ...(foreignTotal > 0 ? { foreignTotal } : {}) };
 }
 
 // ------------------------------------------------------------ manual journals

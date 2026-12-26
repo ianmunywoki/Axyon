@@ -13,6 +13,7 @@ import { limitChangesWaiting } from './limits.js';
 import { etimsAttention } from './etims.js';
 import { purchasingWaiting } from './purchasing.js';
 import { countsWaiting } from './stock.js';
+import { dollarsOwed, inDollars, listDollars, type ListDollars } from './fx-documents.js';
 import { readyDraftsSummary } from './recurring.js';
 import { assetAttention } from './assets.js';
 import { payoutAttention } from './settlements.js';
@@ -128,8 +129,8 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
   let receivables = null;
   let attention: Record<string, unknown>[] = [];
   if (canInvoices) {
-    const { rows } = await sql.query<{ id: string; number: string; client: string; due_date: string; status: string; outstanding: string }>(
-      `select i.id, i.number, i.client, i.due_date::text as due_date, i.status,
+    const { rows } = await sql.query<{ id: string; number: string; client: string; due_date: string; status: string; outstanding: string } & ListDollars>(
+      `select ${listDollars('i')}, i.id, i.number, i.client, i.due_date::text as due_date, i.status,
               (i.gross_minor - i.credited_minor - coalesce(sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor), 0))::text as outstanding
          from invoices i left join receipts r on r.invoice_id = i.id and r.reversed_at is null
         where i.status in ('issued', 'part_paid')
@@ -137,20 +138,20 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
         order by i.due_date, i.number`,
     );
     const open: OpenInvoice[] = rows
-      .map((r) => ({ id: r.id, number: r.number, client: r.client, dueDate: r.due_date, outstanding: Number(r.outstanding), daysToDue: daysBetween(today, r.due_date), status: r.status }))
+      .map((r) => ({ id: r.id, number: r.number, client: r.client, dueDate: r.due_date, outstanding: Number(r.outstanding), daysToDue: daysBetween(today, r.due_date), status: r.status, ...inDollars(r) }))
       .filter((r) => r.outstanding > 0);
     const sum = (xs: OpenInvoice[]) => xs.reduce((t, x) => t + x.outstanding, 0);
     const overdue = open.filter((i) => i.daysToDue < 0);
     const soon = open.filter((i) => i.daysToDue >= 0 && i.daysToDue <= 14);
     const later = open.filter((i) => i.daysToDue > 14);
-    receivables = { total: sum(open), overdue: sum(overdue), next14: sum(soon), later: sum(later), count: open.length, invoices: open.slice(0, 60) };
+    receivables = { total: sum(open), overdue: sum(overdue), next14: sum(soon), later: sum(later), count: open.length, invoices: open.slice(0, 60), ...dollarsOwed(open) };
 
     if (overdue.length) {
       attention.push({ kind: 'overdue', tone: 'critical', count: overdue.length, amount: sum(overdue), invoices: overdue.slice(0, 5).map((i) => ({ id: i.id, number: i.number, client: i.client, days: -i.daysToDue, outstanding: i.outstanding })) });
     }
     if (actor.can('invoices', 'create')) {
       const drafts = await readyDraftsSummary(sql);
-      if (drafts.count > 0) attention.push({ kind: 'recurring_drafts', tone: 'warning', count: drafts.count, amount: drafts.amount });
+      if (drafts.count > 0) attention.push({ kind: 'recurring_drafts', tone: 'warning', count: drafts.count, amount: drafts.amount, ...(drafts.foreignAmount ? { foreignAmount: drafts.foreignAmount } : {}) });
     }
     const dueSoon = open.filter((i) => i.daysToDue >= 0 && i.daysToDue <= 3);
     if (dueSoon.length) {

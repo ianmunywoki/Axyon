@@ -1,6 +1,7 @@
 export * from './errors.js';
 export * from './money.js';
 export * from './fx.js';
+export * from './fx-documents.js';
 export * from './types.js';
 export * from './ledger.js';
 export * from './posting.js';

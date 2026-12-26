@@ -305,8 +305,8 @@ export function buildApp(deps: Deps, options: { logger?: boolean; trustProxy?: s
     if (pgCode(err) === '40P01') {
       return reply.status(409).send({ error: { code: 'TRY_AGAIN', message: 'Someone else was changing the same thing. Nothing was changed. Try again.' } });
     }
-    // The currency rules (0059) refused it, past what the service asks first: a race, or a new way in.
-    if (pgCode(err) === 'P0059') {
+    // The currency rules (0059, and those of dollar documents) refused it, past what the service asks first: a race, or a new way in.
+    if (pgCode(err) === 'P0059' || pgCode(err) === 'P0079') {
       return reply.status(422).send({ error: { code: 'CURRENCY_RULE', message: 'That doesn’t fit the rules for foreign money. Nothing was recorded. Open the page again and check it.' } });
     }
     // The database's own rule: VAT charged or claimed by a company that isn't registered for it, past what the service asks first (a race).

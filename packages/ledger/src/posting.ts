@@ -2,7 +2,7 @@ import { ACCOUNTS } from './chart/kenya-services.js';
 import { LedgerError } from './errors.js';
 import { applyRate, assertMinor, sum, type Minor } from './money.js';
 import { rulesFor, vatRate, type RulePack, type VatCode } from './rules/kenya.js';
-import type { Dimensions, EntryInput, LineInput } from './types.js';
+import type { Dimensions, EntryInput, ForeignAmount, LineInput } from './types.js';
 
 /* ------------------------------------------------------------------ Sales */
 
@@ -22,6 +22,8 @@ export interface Invoice {
   client: string;
   lines: InvoiceLine[];
   preparedBy: string;
+  /** A document in dollars (part FX-2): what the client owes in them. Everything else here is shillings. */
+  foreign?: ForeignAmount;
 }
 
 export interface DocumentTotals {
@@ -46,7 +48,7 @@ export function invoiceTotals(invoice: Invoice, pack: RulePack = rulesFor(invoic
 export function invoiceEntry(invoice: Invoice, pack: RulePack = rulesFor(invoice.date)): EntryInput {
   const totals = invoiceTotals(invoice, pack);
   const lines: LineInput[] = [
-    { account: ACCOUNTS.receivables, debit: totals.gross, dimensions: { client: invoice.client } },
+    { account: ACCOUNTS.receivables, debit: totals.gross, dimensions: { client: invoice.client }, ...(invoice.foreign ? { fx: invoice.foreign } : {}) },
     ...invoice.lines.map((l) => ({
       account: l.revenueAccount,
       credit: l.net,
@@ -87,7 +89,7 @@ export const creditedVat = (l: Pick<CreditLine, 'net' | 'vat' | 'vatMinor'>, pac
  * A credit note against an invoice: the mirror of the invoice entry. Revenue and output VAT come
  * back, and what the client owes goes down. Dr revenue (per line), Dr output VAT, Cr receivables.
  */
-export function creditNoteEntry(note: { id: string; number: string; date: string; client: string; invoiceId: string; lines: CreditLine[]; preparedBy: string }, pack: RulePack = rulesFor(note.date)): EntryInput {
+export function creditNoteEntry(note: { id: string; number: string; date: string; client: string; invoiceId: string; lines: CreditLine[]; preparedBy: string; foreign?: ForeignAmount }, pack: RulePack = rulesFor(note.date)): EntryInput {
   if (note.lines.length === 0) throw new LedgerError('INVALID_DOCUMENT', 'A credit note needs at least one line');
   const net = sum(note.lines.map((l) => l.net));
   const vat = sum(note.lines.map((l) => creditedVat(l, pack)));
@@ -99,7 +101,7 @@ export function creditNoteEntry(note: { id: string; number: string; date: string
       dimensions: { client: note.client, ...(l.dimensions ?? {}) },
       memo: l.description,
     })),
-    { account: ACCOUNTS.receivables, credit: totals.gross, dimensions: { client: note.client } },
+    { account: ACCOUNTS.receivables, credit: totals.gross, dimensions: { client: note.client }, ...(note.foreign ? { fx: note.foreign } : {}) },
   ];
   if (totals.vat > 0) lines.push({ account: ACCOUNTS.outputVat, debit: totals.vat, dimensions: { client: note.client } });
   return {

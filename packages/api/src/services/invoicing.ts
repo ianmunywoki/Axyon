@@ -1,5 +1,7 @@
 import {
   LedgerError,
+  creditForeign,
+  sumForeign,
   creditedVat,
   creditNoteEntry,
   invoiceEntry,
@@ -22,6 +24,7 @@ import { activeLetterheadId, addEvent, assertMayChargeVat, cleanLines, clientSna
 import { addDays, assertAmount, assertDate, isUuid, kenyaDate, lineNet, optionalText } from './validate.js';
 import { addArrivalEvent, addEvidence, allocate, arrivalByRef, arrivalElsewhere, cleanRef, createArrival, type HeldRef, refScope } from './arrivals.js';
 import { audit, ledgerFor, lockCompany, postEntry } from './books.js';
+import { assertDollarsOn, cleanCurrency, dollarsNotPaidYet, dollarsOf, fxColumns, inDollars, listDollars, rateForDocument, toDollarLines, type FxColumns, type LineDollars, type ListDollars } from './fx-documents.js';
 import { confirmTyped, decidedByKey, holdAsCredit } from './inbox.js';
 import { moneyAccountFor } from './money-accounts.js';
 import { assertCan, type Actor } from './permissions.js';
@@ -48,6 +51,10 @@ export interface CreateInvoiceInput {
   /** A note printed on the invoice. */
   notes?: string | null;
   lines: InvoiceLineInput[];
+  /** KES unless said. In USD the lines' prices and amounts are dollars; the shillings are worked out, never taken from here. */
+  currency?: string;
+  /** The rate the form showed. With another in force by now, nothing is issued. */
+  seenRateId?: string | null;
   /** Where stocked items on the invoice are taken from, for lines that don't say. Left out: the main location. */
   stockLocationId?: string | null;
 }
@@ -106,8 +113,16 @@ export async function createInvoice(sql: Sql, deps: Deps, actor: Actor, input: C
   if (dueDate < issueDate) throw badRequest('INVALID_DATE', 'The due date cannot be before the issue date');
   const poNumber = optionalText(input.poNumber, 60, 'Purchase order number');
   const notes = optionalText(input.notes, 1000, 'Note');
+  const currency = cleanCurrency(input.currency);
+  if (currency !== 'KES') {
+    if (issueDate > today) throw badRequest('INVALID_DATE', 'An invoice in dollars is dated today or earlier: a day to come has no exchange rate yet.');
+    if (Array.isArray(input.lines) && input.lines.some((l) => l?.tripIds !== undefined && l?.tripIds !== null)) {
+      throw unprocessable('MILEAGE_IN_SHILLINGS', 'Mileage is charged in shillings. Put it on an invoice of its own, in KES.');
+    }
+  }
 
   await lockCompany(sql, actor.companyId);
+  if (currency !== 'KES') await assertDollarsOn(sql);
   const ledger = await ledgerFor(sql, actor.companyId);
   // A line for mileage takes its quantity and price from its trips (services/mileage.ts).
   const given = await linesWithTrips(sql, actor, c.id, input.lines);
@@ -117,9 +132,12 @@ export async function createInvoice(sql: Sql, deps: Deps, actor: Actor, input: C
   const number = await nextNumber(sql, 'invoices', 'INV', issueDate);
   // What leaves stock, and from where, is worked out first: the invoice keeps the place and the serial numbers on its lines.
   const stock = await planStockForInvoice(sql, deps, actor, number, cleaned, given.lines, input.stockLocationId);
-  const lines = stock.lines;
+  // In dollars, each line's shillings are worked out here at the day's rate, and only here (services/fx-documents.ts).
+  const rate = currency === 'KES' ? null : await rateForDocument(sql, actor, 'invoice', issueDate, input.seenRateId);
+  const dollar = rate ? toDollarLines(stock.lines, rate.rate, issueDate) : null;
+  const lines = dollar ? dollar.lines : stock.lines;
   // The ledger tags each line with the client ID, which never changes even if the name does.
-  const invoice: Invoice = { id: deps.newId(), number, date: issueDate, client: c.code, lines, preparedBy: actor.userId };
+  const invoice: Invoice = { id: deps.newId(), number, date: issueDate, client: c.code, lines, preparedBy: actor.userId, ...(dollar ? { foreign: { currency: 'USD', amount: dollar.dollars.gross } } : {}) };
 
   let totals;
   try {
@@ -136,11 +154,12 @@ export async function createInvoice(sql: Sql, deps: Deps, actor: Actor, input: C
   const entryId = await postEntry(sql, deps, ledger, actor, invoiceEntry(invoice));
   await sql.query(
     `insert into invoices (id, company_id, number, issue_date, due_date, client, client_id, client_details, po_number, terms_days, notes, letterhead_id,
-                           lines, net_minor, vat_minor, gross_minor, journal_entry_id, created_by, issuer_details, quote_id)
+                           lines, net_minor, vat_minor, gross_minor, journal_entry_id, created_by, issuer_details, quote_id, currency, fx_rate_id, fx_net_minor, fx_vat_minor, fx_gross_minor)
      values ($1::uuid, $2::uuid, $3, $4::date, $5::date, $6, $7::uuid, $8::jsonb, $9, $10::int, $11, $12::uuid,
-             $13::jsonb, $14::bigint, $15::bigint, $16::bigint, $17::uuid, $18::uuid, $19::jsonb, $20::uuid)`,
+             $13::jsonb, $14::bigint, $15::bigint, $16::bigint, $17::uuid, $18::uuid, $19::jsonb, $20::uuid, $21, $22::uuid, $23::bigint, $24::bigint, $25::bigint)`,
     [invoice.id, actor.companyId, number, issueDate, dueDate, c.name, c.id, JSON.stringify(snapshot), poNumber, termsDays, notes, letterheadId,
-      JSON.stringify(lines), totals.net, totals.vat, totals.gross, entryId, actor.userId, JSON.stringify(issuer), quoteId],
+      JSON.stringify(lines), totals.net, totals.vat, totals.gross, entryId, actor.userId, JSON.stringify(issuer), quoteId,
+      currency, rate?.id ?? null, dollar?.dollars.net ?? null, dollar?.dollars.vat ?? null, dollar?.dollars.gross ?? null],
   );
   // While eTIMS is on, the sale is queued for KRA in this same transaction (services/etims.ts).
   await queueEtimsSale(sql, deps, actor, { id: invoice.id, number });
@@ -149,11 +168,11 @@ export async function createInvoice(sql: Sql, deps: Deps, actor: Actor, input: C
   await stock.commit({ id: invoice.id, date: issueDate });
   await recordTrips(sql, actor, { id: invoice.id, number }, given.trips);
   await addEvent(sql, actor, 'invoice', invoice.id, 'issued', quoteId ? { detail: { fromQuote: quoteId } } : {});
-  await audit(sql, actor, 'invoice.issued', 'invoice', invoice.id, { number, gross: totals.gross, client: c.name, clientCode: c.code }, 'invoice.issued');
+  await audit(sql, actor, 'invoice.issued', 'invoice', invoice.id, { number, gross: totals.gross, client: c.name, clientCode: c.code, ...(rate ? { currency, foreignGross: dollar!.dollars.gross, rate: rate.rate, rateDate: rate.date, rateId: rate.id } : {}) }, 'invoice.issued');
   return getInvoice(sql, actor, invoice.id);
 }
 
-interface InvoiceRow {
+interface InvoiceRow extends FxColumns {
   id: string;
   number: string;
   issue_date: string;
@@ -166,11 +185,14 @@ interface InvoiceRow {
   terms_days: number | null;
   notes: string | null;
   letterhead_id: string | null;
-  lines: (Invoice['lines'][number] & Pick<CleanLine, 'quantity' | 'rate' | 'itemId' | 'locationId' | 'location' | 'serials' | 'detail'>)[];
+  lines: (Invoice['lines'][number] & Pick<CleanLine, 'quantity' | 'rate' | 'itemId' | 'locationId' | 'location' | 'serials' | 'detail'> & { fx?: LineDollars })[];
   net_minor: string;
   vat_minor: string;
   gross_minor: string;
   credited_minor: string;
+  fx_credited: string | null;
+  fx_rate: string | null;
+  fx_rate_day: string | null;
   quote_id: string | null;
   status: string;
   created_by: string;
@@ -183,12 +205,34 @@ async function invoiceRow(sql: Sql, id: string): Promise<InvoiceRow> {
   const { rows } = await sql.query<InvoiceRow>(
     `select id, number, issue_date::text as issue_date, due_date::text as due_date, client, client_id, client_details, issuer_details, po_number, terms_days, notes,
             letterhead_id, lines, net_minor::text as net_minor, vat_minor::text as vat_minor, gross_minor::text as gross_minor,
-            credited_minor::text as credited_minor, quote_id, status, created_by, journal_entry_id, import_batch_id
+            credited_minor::text as credited_minor, quote_id, status, created_by, journal_entry_id, import_batch_id,
+            ${fxColumns('invoices')}, fx_credited_minor::text as fx_credited, fx_rate_used::text as fx_rate, fx_rate_day::text as fx_rate_day
        from invoices where id = $1::uuid`,
     [id],
   );
   if (!rows[0]) throw notFound('Invoice');
   return rows[0];
+}
+
+/** A dollar invoice in dollars: its totals, what was credited and is still owed, and the rate it is at for good. */
+async function invoiceDollars(sql: Sql, row: InvoiceRow) {
+  const d = dollarsOf(row);
+  if (!d) return undefined;
+  const { rows } = await sql.query<{ source: 'cbk' | 'entered'; corrected: string | null }>(
+    `select r.source, (select n.rate::text from fx_rates n where n.company_id = r.company_id and n.currency = r.currency and n.rate_date = r.rate_date and n.version > r.version order by n.version desc limit 1) as corrected
+       from invoices i join fx_rates r on r.id = i.fx_rate_id and r.company_id = i.company_id where i.id = $1::uuid`, [row.id]);
+  const credited = Number(row.fx_credited);
+  return {
+    currency: d.currency,
+    foreign: {
+      ...d.foreign, credited,
+      // Nothing can be paid in dollars until part FX-3, so what is owed is what wasn't credited.
+      owed: row.status === 'void' ? 0 : d.foreign.gross - credited,
+      rate: row.fx_rate!, rateDate: row.fx_rate_day!, rateSource: rows[0]!.source,
+      /** The day's rate was corrected after this invoice took it. The invoice keeps its own. */
+      rateSince: rows[0]!.corrected,
+    },
+  };
 }
 
 /** The client tag used in the ledger for this invoice: the client ID, or the name for invoices from before clients existed. */
@@ -229,8 +273,9 @@ export async function getInvoice(sql: Sql, actor: Actor, id: string) {
   const credited = Number(row.credited_minor);
   const settled = credited + live.reduce((t, r) => t + Number(r.amount_minor) + Number(r.withheld_income_tax_minor) + Number(r.withheld_vat_minor), 0);
   const client = row.client_details;
-  const { rows: credits } = await sql.query<{ id: string; number: string; issue_date: string; gross_minor: string; reason: string }>(
-    `select id, number, issue_date::text as issue_date, gross_minor::text as gross_minor, reason from credit_notes where invoice_id = $1::uuid order by created_at`,
+  const dollars = await invoiceDollars(sql, row);
+  const { rows: credits } = await sql.query<{ id: string; number: string; issue_date: string; gross_minor: string; fx_gross: string | null; reason: string }>(
+    `select id, number, issue_date::text as issue_date, gross_minor::text as gross_minor, fx_gross_minor::text as fx_gross, reason from credit_notes where invoice_id = $1::uuid order by created_at`,
     [id],
   );
   const { rows: quote } = row.quote_id
@@ -260,7 +305,9 @@ export async function getInvoice(sql: Sql, actor: Actor, id: string) {
     credited,
     outstanding: gross - settled,
     expected: client ? expectedWithholding(net, vat, row.issue_date, client) : null,
-    creditNotes: credits.map((c) => ({ id: c.id, number: c.number, date: c.issue_date, gross: Number(c.gross_minor), reason: c.reason })),
+    creditNotes: credits.map((c) => ({ id: c.id, number: c.number, date: c.issue_date, gross: Number(c.gross_minor), ...(c.fx_gross === null ? {} : { foreignGross: Number(c.fx_gross) }), reason: c.reason })),
+    /** Only on a document in dollars: what it says in them, and the rate its shillings are at. */
+    ...dollars,
     quote: quote[0] ?? null,
     timeline: await timeline(sql, actor, 'invoice', row.id),
     letterhead,
@@ -312,8 +359,8 @@ export async function listInvoices(sql: Sql, deps: Deps, actor: Actor, opts: { s
   const { rows } = await sql.query<{
     id: string; number: string; client: string; client_id: string | null; client_code: string | null; issue_date: string; due_date: string; status: string;
     net_minor: string; vat_minor: string; gross_minor: string; settled: string; credited_minor: string; withholds_income_tax: boolean | null; withholds_vat: boolean | null; last_channel: string | null;
-  }>(
-    `select i.id, i.number, i.client, i.client_id, i.client_details->>'code' as client_code, i.issue_date::text as issue_date, i.due_date::text as due_date,
+  } & ListDollars>(
+    `select ${listDollars('i')}, i.id, i.number, i.client, i.client_id, i.client_details->>'code' as client_code, i.issue_date::text as issue_date, i.due_date::text as due_date,
             i.status, i.net_minor::text as net_minor, i.vat_minor::text as vat_minor, i.gross_minor::text as gross_minor, i.credited_minor::text as credited_minor,
             (i.client_details->>'withholdsIncomeTax')::boolean as withholds_income_tax, (i.client_details->>'withholdsVat')::boolean as withholds_vat,
             (i.credited_minor + coalesce((select sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor) from receipts r where r.invoice_id = i.id and r.reversed_at is null), 0))::text as settled,
@@ -354,6 +401,7 @@ export async function listInvoices(sql: Sql, deps: Deps, actor: Actor, opts: { s
       gross,
       outstanding,
       expected,
+      ...inDollars(r),
       daysOverdue: outstanding > 0 && r.due_date < today ? Math.round((Date.parse(today) - Date.parse(r.due_date)) / 86_400_000) : 0,
       // Unpaid invoices only, and only for people who may see payments: the way this client paid last.
       ...(payments && unpaid ? { lastChannel: r.last_channel } : {}),
@@ -369,9 +417,9 @@ export async function listInvoices(sql: Sql, deps: Deps, actor: Actor, opts: { s
 export async function invoiceSummary(sql: Sql, deps: Deps, actor: Actor) {
   assertCan(actor, 'invoices', 'view');
   const today = kenyaDate(deps.now());
-  const { rows } = await sql.query<{ invoices: number; unpaid: number; owed: string; overdue_count: number; overdue: string }>(
+  const { rows } = await sql.query<{ invoices: number; unpaid: number; owed: string; overdue_count: number; overdue: string; dollars: string }>(
     `with o as (
-       select i.due_date,
+       select i.due_date, case when i.currency <> 'KES' and i.status not in ('void', 'credited') then i.fx_gross_minor - i.fx_credited_minor else 0 end as dollars,
               case when i.status = 'void' then 0
                    else greatest(0, i.gross_minor - i.credited_minor
                      - coalesce((select sum(r.amount_minor + r.withheld_income_tax_minor + r.withheld_vat_minor) from receipts r where r.invoice_id = i.id and r.reversed_at is null), 0))
@@ -382,12 +430,13 @@ export async function invoiceSummary(sql: Sql, deps: Deps, actor: Actor) {
             count(*) filter (where outstanding > 0)::int as unpaid,
             coalesce(sum(outstanding), 0)::text as owed,
             count(*) filter (where outstanding > 0 and due_date < $1::date)::int as overdue_count,
-            coalesce(sum(outstanding) filter (where due_date < $1::date), 0)::text as overdue
+            coalesce(sum(outstanding) filter (where due_date < $1::date), 0)::text as overdue,
+            coalesce(sum(dollars), 0)::text as dollars
        from o`,
     [today],
   );
   const r = rows[0]!;
-  return { invoices: r.invoices, unpaid: r.unpaid, owed: Number(r.owed), overdueCount: r.overdue_count, overdue: Number(r.overdue) };
+  return { invoices: r.invoices, unpaid: r.unpaid, owed: Number(r.owed), overdueCount: r.overdue_count, overdue: Number(r.overdue), ...(Number(r.dollars) > 0 ? { foreignOwed: Number(r.dollars) } : {}) };
 }
 
 /** KES 116,000 or KES 116,000.50, for messages. */
@@ -510,6 +559,7 @@ export async function recordReceipt(sql: Sql, deps: Deps, actor: Actor, invoiceI
   }
 
   const row = await invoiceRow(sql, invoiceId);
+  if (row.currency !== 'KES') throw dollarsNotPaidYet(row.number);
   // The code of a payment that arrived online and waits in To confirm: this is how it is recorded,
   // under the inbox's own rules (inbox.ts, confirmTyped).
   // Whatever way of paying it is typed under, the code is that payment's.
@@ -674,7 +724,7 @@ export interface CreditNoteInput {
   reason: string;
   /** Credit the whole of what is still owed... */
   full?: boolean;
-  /** ...or these amounts against lines of the invoice: the line's index and the amount before VAT to credit. */
+  /** ...or these amounts against lines of the invoice: the line's index and the amount before VAT to credit, in the invoice's own currency. */
   lines?: { line: number; net: number }[];
   /** KRA's reason code (01 to 06), needed when the invoice went to KRA through eTIMS. */
   etimsReason?: string | null;
@@ -703,6 +753,7 @@ export async function createCreditNote(sql: Sql, deps: Deps, actor: Actor, invoi
   if (date < row.issue_date) throw badRequest('INVALID_DATE', 'A credit note cannot be dated before its invoice');
   const outstanding = Number(row.gross_minor) - (await settledOn(sql, row.id));
   if (outstanding <= 0) throw conflict('NOTHING_OWED', `${row.number} is fully paid. Credit notes reduce what is still owed; refunds come later.`);
+  if (row.currency !== 'KES') return creditInDollars(sql, deps, actor, row, input, date, reason);
 
   // What each line can still be credited: its net, less what earlier credit notes took from it.
   const invLines = row.lines as (InvoiceRow['lines'][number])[];
@@ -816,17 +867,84 @@ export async function createCreditNote(sql: Sql, deps: Deps, actor: Actor, invoi
   return getCreditNote(sql, actor, id);
 }
 
+/**
+ * A credit note on a dollar invoice, at the invoice's own rate whatever the day's is. Each line takes back
+ * the difference between what it had left and what it has left now, in dollars and in shillings, so parts
+ * always add up to the line (creditForeign; the database works the same out and refuses any other).
+ */
+async function creditInDollars(sql: Sql, deps: Deps, actor: Actor, row: InvoiceRow, input: CreditNoteInput, date: string, reason: string) {
+  const invLines = row.lines;
+  const { rows: earlier } = await sql.query<{ lines: { sourceLine: number; fx: { net: number } }[] }>(`select lines from credit_notes where invoice_id = $1::uuid`, [row.id]);
+  const left = invLines.map((l) => l.fx!.net);
+  for (const n of earlier) for (const l of n.lines) left[l.sourceLine]! -= l.fx.net;
+
+  const wanted = new Map<number, number>();
+  if (input.full) left.forEach((net, i) => net > 0 && wanted.set(i, net));
+  else {
+    if (!Array.isArray(input.lines) || input.lines.length === 0) throw badRequest('INVALID_LINES', 'Choose what to credit');
+    input.lines.forEach((p, i) => {
+      if (!p || typeof p !== 'object' || !Number.isInteger(p.line) || !invLines[p.line]) throw badRequest('INVALID_LINES', `Credit line ${i + 1} does not match a line on ${row.number}`);
+      wanted.set(p.line, (wanted.get(p.line) ?? 0) + assertAmount(p.net, `Credit line ${i + 1}`));
+    });
+    for (const [line, net] of wanted) {
+      if (net > left[line]!) throw badRequest('INVALID_LINES', `Line ${line + 1} has USD ${(left[line]! / 100).toFixed(2)} left to credit`);
+    }
+  }
+  if (wanted.size === 0) throw badRequest('INVALID_LINES', 'There is nothing left to credit');
+
+  const number = await nextNumber(sql, 'credit_notes', 'CN', date);
+  const stock = await planReturnForCreditNote(sql, deps, actor, number, { id: row.id, number: row.number, lines: invLines }, input.returns);
+  const pack = rulesFor(row.issue_date);
+  const parts = [...wanted].map(([line, net]) => ({ line, ...creditForeign(left[line]!, net, invLines[line]!.vat, row.fx_rate!, pack) }));
+  const lines = parts.map((p) => {
+    const l = invLines[p.line]!;
+    const serials = stock.back.get(p.line);
+    const detail = serials && stock.config ? goodsDetail({ ...stock.config, invoiceLocation: false }, { serials }) : undefined;
+    return {
+      description: l.description.split('\n')[0]!, net: p.net, vat: l.vat, vatMinor: p.vat, revenueAccount: l.revenueAccount, dimensions: l.dimensions ?? {}, sourceLine: p.line,
+      fx: { net: p.fxNet, vat: p.fxVat }, ...(serials ? { serials } : {}), ...(detail ? { detail } : {}),
+    };
+  });
+  const t = sumForeign(parts);
+  const gross = t.net + t.vat;
+  const foreignGross = t.fxNet + t.fxVat;
+
+  const id = deps.newId();
+  const ledger = await ledgerFor(sql, actor.companyId);
+  const entry = creditNoteEntry({ id, number, date, client: ledgerClient(row), invoiceId: row.id, lines, preparedBy: actor.userId, foreign: { currency: 'USD', amount: foreignGross } }, pack);
+  const entryId = await postEntry(sql, deps, ledger, actor, entry);
+  await sql.query(
+    `insert into credit_notes (id, company_id, number, issue_date, invoice_id, client_details, issuer_details, reason, lines, net_minor, vat_minor, gross_minor,
+                               journal_entry_id, letterhead_id, created_by, currency, fx_net_minor, fx_vat_minor, fx_gross_minor)
+     values ($1::uuid, $2::uuid, $3, $4::date, $5::uuid, $6::jsonb, $7::jsonb, $8, $9::jsonb, $10::bigint, $11::bigint, $12::bigint, $13::uuid, $14::uuid, $15::uuid,
+             $16, $17::bigint, $18::bigint, $19::bigint)`,
+    [id, actor.companyId, number, date, row.id, JSON.stringify(row.client_details ?? { name: row.client }), JSON.stringify(await issuerSnapshot(sql)), reason,
+      JSON.stringify(lines), t.net, t.vat, gross, entryId, await activeLetterheadId(sql), actor.userId, row.currency, t.fxNet, t.fxVat, foreignGross],
+  );
+  await queueEtimsCreditNote(sql, deps, actor, { id, number, invoiceId: row.id, reasonCode: input.etimsReason });
+  await stock.commit({ id, date });
+  // The dollars credited are the database's own sum; both currencies reach nil together.
+  const all = parts.every((p) => p.fxNet === left[p.line]) && left.every((net, i) => net === 0 || wanted.has(i));
+  await sql.query(`update invoices set credited_minor = credited_minor + $2::bigint, status = $3 where id = $1::uuid`, [row.id, gross, all ? 'credited' : row.status]);
+  await addEvent(sql, actor, 'invoice', row.id, 'credited', { detail: { creditNote: number, creditNoteId: id, amount: gross, foreignAmount: foreignGross } });
+  await addEvent(sql, actor, 'credit_note', id, 'issued', { detail: { invoice: row.number } });
+  await audit(sql, actor, 'credit_note.issued', 'credit_note', id, { number, invoice: row.number, gross, currency: row.currency, foreignGross, rate: row.fx_rate, reason });
+  return getCreditNote(sql, actor, id);
+}
+
 export async function getCreditNote(sql: Sql, actor: Actor, id: string) {
   assertCan(actor, 'invoices', 'view');
   if (!isUuid(id)) throw notFound('Credit note');
-  const { rows } = await sql.query<{ id: string; number: string; issue_date: string; invoice_id: string; invoice_number: string; client_details: ClientOnDocument; issuer_details: Record<string, string | null>; reason: string; lines: unknown[]; net_minor: string; vat_minor: string; gross_minor: string; letterhead_id: string | null }>(
+  const { rows } = await sql.query<{ id: string; number: string; issue_date: string; invoice_id: string; invoice_number: string; client_details: ClientOnDocument; issuer_details: Record<string, string | null>; reason: string; lines: unknown[]; net_minor: string; vat_minor: string; gross_minor: string; letterhead_id: string | null; fx_rate: string | null; fx_rate_day: string | null; fx_rate_source: 'cbk' | 'entered' | null } & FxColumns>(
     `select c.id, c.number, c.issue_date::text as issue_date, c.invoice_id, i.number as invoice_number, c.client_details, c.issuer_details, c.reason, c.lines,
-            c.net_minor::text as net_minor, c.vat_minor::text as vat_minor, c.gross_minor::text as gross_minor, c.letterhead_id
+            c.net_minor::text as net_minor, c.vat_minor::text as vat_minor, c.gross_minor::text as gross_minor, c.letterhead_id,
+            ${fxColumns('c')}, i.fx_rate_used::text as fx_rate, i.fx_rate_day::text as fx_rate_day, (select x.source from fx_rates x where x.id = i.fx_rate_id) as fx_rate_source
        from credit_notes c join invoices i on i.id = c.invoice_id where c.id = $1::uuid`,
     [id],
   );
   const c = rows[0];
   if (!c) throw notFound('Credit note');
+  const d = dollarsOf(c);
   let letterhead = null;
   if (c.letterhead_id) {
     const { rows: lh } = await sql.query<{ id: string; version: number; margins: unknown; has_next: boolean }>(
@@ -838,7 +956,7 @@ export async function getCreditNote(sql: Sql, actor: Actor, id: string) {
   return {
     id: c.id, number: c.number, issueDate: c.issue_date, invoice: { id: c.invoice_id, number: c.invoice_number }, client: c.client_details.name,
     clientDetails: c.client_details, issuer: c.issuer_details, reason: c.reason, lines: c.lines, net: Number(c.net_minor), vat: Number(c.vat_minor),
-    gross: Number(c.gross_minor), letterhead, timeline: await timeline(sql, actor, 'credit_note', c.id),
+    gross: Number(c.gross_minor), ...(d ? { currency: d.currency, foreign: { ...d.foreign, rate: c.fx_rate, rateDate: c.fx_rate_day, rateSource: c.fx_rate_source } } : {}), letterhead, timeline: await timeline(sql, actor, 'credit_note', c.id),
     etims: await documentEtims(sql, 'credit_note', c.id),
   };
 }
