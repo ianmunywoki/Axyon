@@ -1,6 +1,7 @@
 'use client';
 
-import { CircleCheck } from 'lucide-react';
+import { AlertTriangle, CircleCheck } from 'lucide-react';
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
 import { FileSpaceCard } from '@/components/FileSpaceCard';
@@ -18,7 +19,7 @@ const FRAMEWORKS: Record<string, string> = {
 };
 
 export default function CompanyDetailsPage() {
-  const { companyId, can } = useCompany();
+  const { companyId, can, vatRegistered, setVatRegistered } = useCompany();
   const admin = can('settings:edit');
   const { data, setData } = useApi<CompanyDetails>(`/v1/companies/${companyId}/settings/company`);
   // Only the owner can change how clients pay: it is printed on every invoice.
@@ -27,6 +28,8 @@ export default function CompanyDetailsPage() {
   const [draft, setDraft] = useState<CompanyDetails | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  // What to look at after the VAT box changed: services, goods and repeating invoices keep the VAT they had.
+  const [checkVat, setCheckVat] = useState<'on' | 'off' | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => setDraft(data ?? null), [data]);
   if (!draft) return <PageSkeleton />;
@@ -46,6 +49,8 @@ export default function CompanyDetailsPage() {
     try {
       const next = await api<CompanyDetails>(`/v1/companies/${companyId}/settings/company`, { method: 'PUT', body: draft });
       setData(next);
+      setCheckVat(next.vatRegistered === vatRegistered ? null : next.vatRegistered ? 'on' : 'off');
+      setVatRegistered(next.vatRegistered);
       setSaved(true);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not save.');
@@ -64,6 +69,13 @@ export default function CompanyDetailsPage() {
       <form onSubmit={save} className="stack" style={{ gap: 18, maxWidth: 760 }}>
         <ErrorNote message={error} />
         {saved && <div className="alert alert-success" role="status"><CircleCheck size={16} style={{ color: 'var(--success)' }} aria-hidden /><span>Saved.</span></div>}
+        {saved && checkVat && (
+          <div className="alert alert-warning" role="note"><AlertTriangle size={16} aria-hidden /><span>
+            {checkVat === 'on'
+              ? <>New lines now start with VAT at the standard rate. Your services keep the VAT they had, so <Link href={`/c/${companyId}/invoices/services`}>check each one</Link>.</>
+              : <>Axyon adds no VAT to what you sell from now on. <Link href={`/c/${companyId}/recurring`}>Repeating invoices</Link> that charge VAT wait: end each one and set it up again without VAT. VAT on new bills stays in the cost.</>}
+          </span></div>
+        )}
         <fieldset disabled={!admin} className="stack" style={{ border: 0, padding: 0, margin: 0, gap: 18 }}>
           <section className="card stack">
             <h2 className="heading" style={{ fontSize: 15 }}>Company</h2>
@@ -88,7 +100,7 @@ export default function CompanyDetailsPage() {
                   <input type="checkbox" checked={draft.vatRegistered} onChange={(e) => { setSaved(false); setDraft({ ...draft, vatRegistered: e.target.checked }); }} style={{ width: 18, height: 18, accentColor: 'var(--axis)' }} />
                   Registered for VAT
                 </label>
-                <span className="hint">Adds the monthly VAT return to your Home calendar.</span>
+                <span className="hint">Ticked: new lines start with VAT at the standard rate, and the monthly return is on your Home calendar. Not ticked: Axyon adds no VAT to what you sell, and keeps VAT you pay in the cost.</span>
               </div>
             </div>
             <div className="grid-2">

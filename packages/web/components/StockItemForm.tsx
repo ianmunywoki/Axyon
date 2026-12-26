@@ -1,8 +1,11 @@
 'use client';
 
+import { startingVat, type VatCode } from '@axyon/ledger';
 import { useState } from 'react';
+import { useCompany } from '@/components/Shell';
 import { api, ApiError } from '@/lib/api';
 import type { EtimsCodes } from '@/lib/etims';
+import { vatOptions } from '@/lib/labels';
 import { parseMoney } from '@/lib/money';
 import { parseQuantity, type StockItemDetail } from '@/lib/stock';
 import { useApi } from '@/lib/useApi';
@@ -10,10 +13,10 @@ import { ErrorNote } from './ErrorNote';
 import { EtimsClassPicker } from './EtimsItemCodes';
 
 const money = (c: number | null | undefined) => (c === null || c === undefined ? '' : (c / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
-const VAT = [['standard', 'Standard (16%)'], ['reduced', 'Reduced (8%)'], ['zero', 'Zero-rated'], ['exempt', 'Exempt']] as const;
 
 /** Add an item, or change one: what it is, its prices, when to reorder, how it is tracked and where it posts. */
 export function StockItemForm({ companyId, item, onSaved }: { companyId: string; item?: StockItemDetail; onSaved: (item: StockItemDetail) => void }) {
+  const { vatRegistered } = useCompany();
   const moved = (item?.movements.length ?? 0) > 0;
   const [name, setName] = useState(item?.name ?? '');
   const [sku, setSku] = useState(item?.sku ?? '');
@@ -21,7 +24,7 @@ export function StockItemForm({ companyId, item, onSaved }: { companyId: string;
   const [kind, setKind] = useState<'stocked' | 'non_stocked'>(item?.kind ?? 'stocked');
   const [salePrice, setSalePrice] = useState(money(item?.salePrice));
   const [purchasePrice, setPurchasePrice] = useState(money(item?.purchasePrice));
-  const [vat, setVat] = useState(item?.vat ?? 'standard');
+  const [vat, setVat] = useState<string>(item?.vat ?? startingVat(vatRegistered));
   const [reorderLevel, setReorderLevel] = useState(item?.reorderLevel?.toString() ?? '');
   const [reorderQuantity, setReorderQuantity] = useState(item?.reorderQuantity?.toString() ?? '');
   const [tracking, setTracking] = useState<'none' | 'batch' | 'expiry' | 'serial'>(item?.trackSerials ? 'serial' : item?.trackExpiry ? 'expiry' : item?.trackBatches ? 'batch' : 'none');
@@ -110,7 +113,7 @@ export function StockItemForm({ companyId, item, onSaved }: { companyId: string;
       <div className="grid-2">
         <label className="field">
           <span className="label">VAT</span>
-          <select className="select" value={vat} onChange={(e) => setVat(e.target.value)}>{VAT.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+          <select className="select" value={vat} onChange={(e) => setVat(e.target.value)}>{vatOptions(vatRegistered, item?.vat as VatCode | undefined).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
         </label>
         {kind === 'stocked' && (
           <label className="field">

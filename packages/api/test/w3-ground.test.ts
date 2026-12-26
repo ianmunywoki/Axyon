@@ -253,6 +253,8 @@ describe('a membership that ends', () => {
       'auth.ts': [2, 2], 'permissions.ts': [1, 1],
       'bills.ts': [1, 0], 'brand.ts': [2, 0], 'connections.ts': [1, 0], 'crm.ts': [2, 0], 'desk.ts': [2, 0], 'home.ts': [1, 0], 'limits.ts': [1, 0], 'onboarding.ts': [0, 0],
       'payroll.ts': [1, 0], 'people.ts': [2, 0], 'pettycash.ts': [2, 0], 'projects.ts': [2, 0], 'roles.ts': [3, 0], 'settlements.ts': [1, 0], 'team.ts': [3, 0],
+      // Reads the past: who changed "Registered for VAT", which stays true of someone who has left since.
+      'vat.ts': [1, 0],
       // The runner asks member_can(), which looks. In rules.ts: who can be told looks; a name for an id, and which roles anyone holds, don't need to.
       'rule-runner.ts': [1, 0], 'rules.ts': [4, 2],
     });

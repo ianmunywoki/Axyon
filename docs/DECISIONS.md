@@ -3976,6 +3976,76 @@ A finding of the plan for plans and seats (F1 and F2), confirmed by its security
 **For Ian to confirm**, in writing, before anyone outside RADD can sign up: for each plan the yearly and the monthly amount, whether VAT is in it or on top, how many people it covers, the price for payroll, and the day it starts. Also whether a new company gets a free month, and whether the page may say "You'll see the prices before you're asked to pay"; both sentences wait for that. Part TB-1 then publishes them as data.
 
 **Not verified here**: that no open server with the old page can be reached from outside (Theo checks). The page was not looked at in a browser.
+## 2026-12-25 · No VAT for a company that isn't registered
+
+A finding of the plan for plans and seats (F7), confirmed by its security reading (G2). Migration `0061a_vat_unregistered.sql`. Closed after Fable's review of 25 Dec (M1 to M6 and the cheap Lows).
+
+### What was wrong
+
+Every new line started at 16% VAT, and nothing compared it with "Registered for VAT" in Company details, which is off until someone ticks it. A company that never opened that page could charge its clients VAT, and its books showed VAT owed. Only the eTIMS sender objected, after the invoice was issued.
+
+### What was built
+
+- **Refused in the API**: an invoice, a quote or a repeating invoice with a line at 16% or 8%, while Company details say "not registered" (`VAT_NOT_REGISTERED`). Turning an older quote into an invoice goes the same way. Nothing is saved.
+- **An asset sold** asks the same question, when the sale is asked for and again when it is approved. One asked for with VAT before the company left the register can only be declined.
+- **Refused in the database** for SQL as the app's role: `guard_vat_registered` on `invoices`, `quotes`, `recurring_invoices`, `recurring_invoice_drafts`, `asset_disposals`, `bills` and `petty_cash_vouchers`, by the figures and by the lines.
+- **Credit notes, for every company**: all the credit notes of an invoice together take back no more VAT than it charged (`guard_credit_note_vat`, which locks the invoice first). The API gives back at most what a line has left, so small parts rounded up no longer add up to a few cents too much.
+- **The entry shows the VAT the document shows, for every company**: the ledger's rules for an invoice, a credit note and a bill are re-created whole with that one condition more. An invoice "without VAT" can't credit output VAT behind it.
+- **VAT the company pays stays in the cost** (`billEntry`, `claimsVat`): on a bill, on a bill from a purchase order, and in petty cash, where none is entered beside the amount. A voucher waiting from before can only be turned down and written again. See item 4 below.
+- **One answer to "what does a new line start with"**: `startingVat` in the ledger package. The document editor, services, goods, bills, purchase orders, a project's time and a won deal's quote all ask it. A test fails if one writes 16% for itself again.
+- **The editor** offers no 16% or 8% to such a company, takes them off a copied invoice, an older draft or a service, and says why beside the total.
+- **Home** tells whoever can change Company details, in red, when invoices, repeating invoices, waiting drafts, quotes or assets sold charge VAT and the details say "not registered". It counts what was made while the box was not ticked, so ticking and unticking it hides nothing, and it reads only changes by someone whose role may make them. An invoice brought in counts if it is dated since the company joined.
+- **The Repeating page, and each schedule and draft on it, say that it waits and why**, and that the dates are kept: after registering, drafts are made for the months between too, with VAT, so each one is to be checked.
+- **The client's paper says nothing of VAT** when the company wasn't registered on the day (the answer is kept on the document with the company's other details). Only a document that did charge VAT shows it. "Exempt" and "0%" are statements about the sale that nobody has confirmed.
+- **The refusal is worded as Axyon's own rule**, and names no code. On the forms such a company's lines are called "No VAT".
+- **`docs/DEPLOY.md`** says what the update does and has the query that lists the companies it touches. A test runs that query on a database from before, then upgrades it.
+- **Company details**: ticking or unticking the box says what to check next, because services and repeating invoices keep the VAT they had.
+
+### Decided while building
+
+- **A credit note may still take back VAT its invoice charged.** The security reading asked for the refusal there too. Refused outright, an invoice that charged VAT by mistake could never be put right. The database holds it to what that invoice charged and has not yet had taken back (Theo, 25 Dec).
+- **Invoices brought in from earlier records keep their VAT.** They were issued before Axyon, perhaps while the company was registered (Theo, 25 Dec).
+- **A repeating invoice that charges VAT makes no draft** while the company isn't registered. It stays due, holds up no other, and carries on if the company registers again. Before, a draft would have waited that nobody could issue.
+- **"Zero-rated" is let through**: it charges nothing. Whether such a company should use it is below.
+- **Bills and purchase orders** start without VAT for such a company, but VAT on them isn't refused: a supplier may charge it. It goes into the cost. **This is the careful side until the accountant answers**: VAT claimed wrongly is owed back, and VAT left in the cost can be claimed later.
+- **No row was changed.** What was issued stays as it is.
+
+### For the accountant to confirm (nothing here is settled, and no tax source was checked)
+
+1. That a company not registered for VAT may not show VAT on an invoice. It is the reason for the refusal.
+2. **Which code its lines should carry.** Axyon has standard, reduced, zero and exempt, and none for "not registered". `exempt` is used, because it adds nothing. The VAT page then counts those sales as exempt. eTIMS already sends such a company's lines as KRA type D, whatever the code.
+3. Whether "Zero-rated" should be closed to it.
+4. **VAT it pays**: on a bill, a purchase order's bill or a petty cash receipt, such a company claims nothing now, and the VAT is part of the cost. Is that right, also for one that registers later and still holds the goods?
+5. How to put right invoices that already charged VAT: credit and issue again, and what to do about VAT already collected.
+6. An invoice dated before the day a company registered, or left the register. Axyon knows only "yes" or "no" today, not since when.
+7. What such a company's paper should say about VAT, if anything. It says nothing now.
+8. A sale of an asset by such a company: whether any VAT can fall due on it.
+9. A credit note for an invoice that charged VAT, made after the company left the register: KRA's eTIMS is sent no VAT for such a company, so this credit note stays unsent and says so.
+
+### What this rule does not cover
+
+- **A journal typed by hand** to output VAT (2100) or input VAT (1160). It follows the journal rules: a second person where the company asks for one.
+- **Invoices brought in from earlier records**: they keep their VAT, and post none.
+- **Documents issued before**: nothing is changed or reprinted. Home names them.
+- **Services and goods** that carry 16% keep that code. It is never added while the company isn't registered, and the services list says so.
+
+### For Ian to confirm
+
+- The refusal has no way round in the app: whoever is registered ticks the box first (`settings:edit`).
+- **Is RADD Limited registered for VAT?** Asked for the 27th; no answer yet, so nothing is recorded here as one. Until its box is ticked, RADD's own Axyon refuses invoices with VAT.
+
+### Tests
+
+New: `vat-unregistered.test.ts` (22, with the migrations run by an ordinary owner), `upgrade-vat-unregistered.test.ts` (1), `vat-paper.test.ts` (4). About twenty-two test files made a company and charged VAT without saying it was registered; each now says so, through `vat-kit.ts`. No expectation was changed. The sample data follows the company's own answer too: it stopped half-way in a company that wasn't registered.
+
+### Still to do
+
+- **Every branch still open whose tests sign a company up and charge VAT** needs the same line after signing up: `await registerForVat(pg, signup.body.companyId)`.
+- **Document templates, goods on invoice lines and credit (0062 to 0064)** were not in this base. Where they start a line or copy one, they should ask `startingVat`.
+- **Home doesn't ask every owner once whether the company is registered.** It warns only one that charges VAT. A registered company that has charged none yet finds its lines at "No VAT", with the reason beside the total.
+- A tab left open keeps the old answer until it is loaded again. The server refuses all the same.
+- A date for registration (item 6), once the accountant has answered.
+- The pages were not looked at in a browser.
 ## 2026-12-25 · Goods, mileage and assets: three gaps closed
 
 Three things the wave 1 parts left under "Still to do" (stock, 22 Dec; assets, 17 Dec; "Wave 1 joined"). Migration `0063_stock_asset_gaps.sql`.

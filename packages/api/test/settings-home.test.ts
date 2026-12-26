@@ -11,6 +11,7 @@ import { hashPassword } from '../src/security/password.js';
 import { totp } from '../src/security/totp.js';
 import { contrastOnWhite, readableShade, sniffImage } from '../src/services/settings.js';
 import { taxCalendar } from '../src/services/home.js';
+import { registerForVat } from './vat-kit.js';
 
 const FAST = { N: 2 ** 10, r: 8, p: 1 };
 let nowMs = Date.parse('2026-11-19T08:00:00Z');
@@ -199,6 +200,7 @@ describe('home', () => {
     expect(empty.setup).toMatchObject({ logo: false, kraPin: false, firstInvoice: false, firstPayment: false });
     expect(empty.receivables.total).toBe(0);
     expect(empty.attention).toEqual([]);
+    await registerForVat(pg, companyId);
 
     const client = async (name: string, kraPin: string) => (await c.post(`${base}/clients`, { name, kraPin })).body.id as string;
     const savannah = await client('Savannah Telecom', 'P051200001A');

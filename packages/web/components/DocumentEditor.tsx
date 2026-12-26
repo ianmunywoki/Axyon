@@ -1,6 +1,6 @@
 'use client';
 
-import { applyRate, rulesFor, vatRate, type VatCode } from '@axyon/ledger';
+import { applyRate, chargesVat, rulesFor, startingVat, vatRate, type VatCode } from '@axyon/ledger';
 import { BookmarkPlus, ChevronDown, Plus, Trash2 } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
@@ -14,7 +14,7 @@ import { InvoiceDocument, type DocData } from '@/components/InvoiceDocument';
 import { useCompany } from '@/components/Shell';
 import { api, ApiError, signInRedirect, type CatalogueItem, type ClientSummary, type InvoiceDetail, type RecurringDraft } from '@/lib/api';
 import { goodsDetail, mileageWords, type GoodsInfo, type TripLine } from '@/lib/goods';
-import { DIVISIONS, REVENUE_ACCOUNTS, TERMS, VAT_OPTIONS } from '@/lib/labels';
+import { DIVISIONS, REVENUE_ACCOUNTS, TERMS, vatOptions } from '@/lib/labels';
 import { addDaysIso, formatMoney, moneyDigits, parseMoney, todayIso } from '@/lib/money';
 import { useDocAssets } from '@/lib/useDocAssets';
 import { hours as fmtHours, type TimeBill } from '@/lib/projects';
@@ -49,7 +49,7 @@ interface Draft {
 }
 
 let nextKey = 1;
-const blankLine = (division = ''): Line => ({ key: nextKey++, description: '', quantity: '1', rate: '', vat: 'standard', account: '4000', division, more: false });
+const blankLine = (vat: VatCode, division = ''): Line => ({ key: nextKey++, description: '', quantity: '1', rate: '', vat, account: '4000', division, more: false });
 const parseQty = (s: string) => {
   const n = Number(s.replace(/,/g, '').trim());
   return Number.isFinite(n) && n > 0 && Math.round(n * 100) === n * 100 ? n : null;
@@ -80,7 +80,10 @@ function Editor({ kind }: { kind: EditorKind }) {
   const { companyId } = useParams<{ companyId: string }>();
   const params = useSearchParams();
   const router = useRouter();
-  const { look, logoUrl, can } = useCompany();
+  const { look, logoUrl, can, vatRegistered } = useCompany();
+  // A company that isn't registered for VAT adds none, whatever the service, copy or draft a line came from says.
+  const vatFor = (vat: VatCode): VatCode => (!vatRegistered && chargesVat(vat) ? startingVat(false) : vat);
+  const newLine = (division = '') => blankLine(startingVat(vatRegistered), division);
   const { company, letterhead } = useDocAssets(companyId);
 
   const [client, setClient] = useState<ClientSummary | null>(null);
@@ -89,7 +92,7 @@ function Editor({ kind }: { kind: EditorKind }) {
   const [customDue, setCustomDue] = useState(addDaysIso(todayIso(), 30));
   const [poNumber, setPoNumber] = useState('');
   const [notes, setNotes] = useState('');
-  const [lines, setLines] = useState<Line[]>([blankLine()]);
+  const [lines, setLines] = useState<Line[]>([newLine()]);
   const [catalogue, setCatalogue] = useState<CatalogueItem[]>([]);
   const [number, setNumber] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -144,11 +147,11 @@ function Editor({ kind }: { kind: EditorKind }) {
           setDeal({ id: d.dealId, title: d.lines[0]?.description ?? '' });
           setClient(await loadClient(d.clientId));
           setLines(d.lines.map((l) => ({
-            ...blankLine(l.division ?? ''),
+            ...newLine(l.division ?? ''),
             description: l.description,
             quantity: String(l.quantity),
             rate: (l.rate / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-            vat: l.vat,
+            vat: vatFor(l.vat),
           })));
         }
         // Not kept as this device's draft: a quote for a deal is finished from the deal.
@@ -167,7 +170,7 @@ function Editor({ kind }: { kind: EditorKind }) {
             description: l.description,
             quantity: String(l.quantity),
             rate: (l.rate / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-            vat: l.vat,
+            vat: vatFor(l.vat),
             account: l.account,
             division: l.division ?? '',
             more: false,
@@ -188,7 +191,7 @@ function Editor({ kind }: { kind: EditorKind }) {
             description: l.description,
             quantity: String(l.quantity ?? 1),
             rate: ((l.rate ?? l.net) / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-            vat: l.vat,
+            vat: vatFor(l.vat),
             account: l.revenueAccount,
             division: l.dimensions?.division ?? '',
             more: false,
@@ -205,7 +208,7 @@ function Editor({ kind }: { kind: EditorKind }) {
             description: l.description,
             quantity: String(l.quantity ?? 1),
             rate: ((l.rate ?? l.net) / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-            vat: l.vat,
+            vat: vatFor(l.vat),
             account: l.revenueAccount,
             division: l.dimensions?.division ?? '',
             more: false,
@@ -226,7 +229,7 @@ function Editor({ kind }: { kind: EditorKind }) {
             setCustomDue(d.dueDate);
             setPoNumber(d.poNumber);
             setNotes(d.notes);
-            if (d.lines?.length) setLines(d.lines.map((l) => ({ ...l, key: nextKey++, more: false })));
+            if (d.lines?.length) setLines(d.lines.map((l) => ({ ...l, vat: vatFor(l.vat), key: nextKey++, more: false })));
             setRestored(true);
           }
         } catch {
@@ -271,7 +274,7 @@ function Editor({ kind }: { kind: EditorKind }) {
 
   function addMileage(t: TripLine) {
     const line: Line = {
-      ...blankLine(client?.defaultDivision ?? ''), description: mileageWords(t), quantity: String(t.km),
+      ...newLine(client?.defaultDivision ?? ''), description: mileageWords(t), quantity: String(t.km),
       rate: (t.rate / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), account: '4020', tripIds: t.trips.map((x) => x.id),
     };
     // In place of an empty first line, if that is all there is.
@@ -280,7 +283,7 @@ function Editor({ kind }: { kind: EditorKind }) {
 
   function choose(c: ClientSummary | null) {
     // Trips belong to their client: another one's don't stay on the invoice.
-    if (client && c?.id !== client.id) setLines((ls) => (ls.some((l) => l.tripIds) ? (ls.filter((l) => !l.tripIds).length ? ls.filter((l) => !l.tripIds) : [blankLine()]) : ls));
+    if (client && c?.id !== client.id) setLines((ls) => (ls.some((l) => l.tripIds) ? (ls.filter((l) => !l.tripIds).length ? ls.filter((l) => !l.tripIds) : [newLine()]) : ls));
     setClient(c);
     if (c && !isQuote) {
       setTerms(TERMS.some((t) => t.value === c.paymentTermsDays) ? c.paymentTermsDays : 'custom');
@@ -300,7 +303,7 @@ function Editor({ kind }: { kind: EditorKind }) {
     setClient(null);
     setPoNumber('');
     setNotes('');
-    setLines([blankLine()]);
+    setLines([newLine()]);
     setRestored(false);
   }
 
@@ -308,7 +311,7 @@ function Editor({ kind }: { kind: EditorKind }) {
     update(key, {
       description: item.description ? `${item.name}\n${item.description}` : item.name,
       rate: (item.unitPrice / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-      vat: item.vat,
+      vat: vatFor(item.vat),
       account: item.revenueAccount,
       ...(item.division ? { division: item.division } : {}),
       // Goods keep their link to the item, so stock follows the invoice. Services need none.
@@ -577,7 +580,7 @@ function Editor({ kind }: { kind: EditorKind }) {
                 </div>
                 <div className="line-sub">
                   <select aria-label={`Line ${i + 1} VAT`} className="select select-sm" value={l.vat} onChange={(e) => update(l.key, { vat: e.target.value as VatCode })}>
-                    {VAT_OPTIONS.map((o) => <option key={o.value} value={o.value}>VAT {o.label}</option>)}
+                    {vatOptions(vatRegistered).map((o) => <option key={o.value} value={o.value}>{o.label === 'No VAT' ? o.label : `VAT ${o.label}`}</option>)}
                   </select>
                   <select aria-label={`Line ${i + 1} division`} className="select select-sm" value={l.division} onChange={(e) => update(l.key, { division: e.target.value })}>
                     <option value="">No division</option>
@@ -608,7 +611,7 @@ function Editor({ kind }: { kind: EditorKind }) {
             <MileageToBill companyId={companyId} clientId={client.id} used={new Set(lines.flatMap((l) => l.tripIds ?? []))} onAdd={addMileage} />
           )}
           <div>
-            <button type="button" className="btn btn-sm" onClick={() => setLines((ls) => [...ls, blankLine(client?.defaultDivision ?? '')])}>
+            <button type="button" className="btn btn-sm" onClick={() => setLines((ls) => [...ls, newLine(client?.defaultDivision ?? '')])}>
               <Plus size={15} aria-hidden /> Add line
             </button>
           </div>
@@ -626,6 +629,12 @@ function Editor({ kind }: { kind: EditorKind }) {
               <span className="muted">VAT</span><span className="figure">{formatMoney(calc.vat)}</span>
               <span className="grand-l">Total</span><span className="figure grand-v">{formatMoney(calc.gross)}</span>
             </div>
+            {!vatRegistered && (
+              <p className="small muted">
+                No VAT is added: Company details say you aren’t registered for it.{' '}
+                {can('settings:edit') ? <Link href={`/c/${companyId}/settings/company`}>Change that if you are</Link> : 'Tell your company admin if you are.'}
+              </p>
+            )}
             {client && (calc.wht > 0 || calc.whvat > 0) && calc.gross > 0 && (
               <p className="receive">
                 You’ll receive <b className="figure">{formatMoney(calc.gross - calc.wht - calc.whvat)}</b>: {client.name.replace(/ (Ltd|Limited|PLC)\.?$/i, '')} withholds{' '}

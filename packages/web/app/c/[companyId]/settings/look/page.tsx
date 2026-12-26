@@ -22,7 +22,7 @@ const DOT_SIZE_CHOICES = [['small', 'Small'], ['medium', 'Medium'], ['large', 'L
 const DOT_SPACING_CHOICES = [['tight', 'Tight'], ['normal', 'Normal'], ['airy', 'Airy']] as const;
 
 export default function CompanyLookPage() {
-  const { companyId, companyName, look, refreshLook, can, logoUrl } = useCompany();
+  const { companyId, companyName, look, refreshLook, can, logoUrl, vatRegistered } = useCompany();
   // Only the owner, or the brand manager they appoint, can change the look.
   const admin = can('brand:edit');
   const [draft, setDraft] = useState<Look>(look);
@@ -322,8 +322,8 @@ export default function CompanyLookPage() {
                 <div className="row-between" style={{ color: '#6b6e76', borderBottom: '1px solid #eeece7', paddingBottom: 6 }}><span>Description</span><span>Amount, KES</span></div>
                 <div className="row-between"><span>Website redesign, milestone 2</span><span className="figure">20,000.00</span></div>
                 <div className="row-between"><span>Managed hosting, November</span><span className="figure">10,000.00</span></div>
-                <div className="row-between" style={{ color: '#6b6e76' }}><span>VAT 16%</span><span className="figure">4,800.00</span></div>
-                <div className="row-between" style={{ fontWeight: 600, fontSize: 13, borderTop: `1px solid ${draft.inkColor}`, paddingTop: 6 }}><span>Total due</span><span className="figure">KES&nbsp;34,800.00</span></div>
+                {vatRegistered && <div className="row-between" style={{ color: '#6b6e76' }}><span>VAT 16%</span><span className="figure">4,800.00</span></div>}
+                <div className="row-between" style={{ fontWeight: 600, fontSize: 13, borderTop: `1px solid ${draft.inkColor}`, paddingTop: 6 }}><span>Total due</span><span className="figure">KES&nbsp;{vatRegistered ? '34,800.00' : '30,000.00'}</span></div>
               </div>
               <div className="row" style={{ marginTop: 'auto', padding: '10px 22px', background: `color-mix(in srgb, ${draft.neutralColor} 30%, #fff)`, color: '#4a4d55', gap: 8 }}>
                 <span style={{ width: 8, height: 8, borderRadius: 2, background: draft.primaryColor }} />

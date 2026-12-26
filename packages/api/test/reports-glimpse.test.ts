@@ -9,6 +9,7 @@ import { defaultDeps } from '../src/deps.js';
 import { SecretBox } from '../src/security/crypto.js';
 import { hashPassword } from '../src/security/password.js';
 import { totp } from '../src/security/totp.js';
+import { registerForVat } from './vat-kit.js';
 
 // The Reports page's live figures: each must equal its report, and appear only for people who can open it.
 
@@ -82,6 +83,7 @@ describe('report glimpses', () => {
 
   beforeAll(async () => {
     const o = await onboard('owner@glimpse.co.ke', 'Glimpse Ltd');
+    await registerForVat(pg, o.companyId);
     owner = o.c;
     companyId = o.companyId;
     base = `/v1/companies/${companyId}`;
@@ -186,6 +188,7 @@ describe('report glimpses', () => {
       journals: { waiting: 0 },
     });
 
+    await registerForVat(pg, rival.companyId);
     const client = (await rival.c.post(`${rivalBase}/clients`, { name: 'Pwani Traders', kraPin: 'P051400003C' })).body.id;
     expect((await rival.c.post(`${rivalBase}/invoices`, { clientId: client, issueDate: '2026-12-01', dueDate: '2026-12-31', lines: [line('Consulting', 7_000_000)] })).status).toBe(201);
     const theirs = (await rival.c.get(`${rivalBase}/reports/glimpse`)).body;
