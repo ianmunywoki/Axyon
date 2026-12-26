@@ -484,7 +484,7 @@ async function addLeave(sql: Sql, deps: Deps, actor: Actor, employee: EmployeeRo
   if (end < start) throw badRequest('INVALID_DATE', 'Leave must end on or after the day it starts');
   if (start < employee.start_date) throw badRequest('INVALID_DATE', 'Leave can’t start before the employee did');
   const days = leaveDays(start, end, rule.unit);
-  if (days === 0) throw badRequest('INVALID_LEAVE', 'Those dates are a weekend, so no leave is needed');
+  if (days === 0) throw badRequest('INVALID_LEAVE', 'Nobody works on those dates (weekends or public holidays), so no leave is needed');
   const reason = optionalText(input?.reason, 500, 'Reason');
   await sql.query(`select pg_advisory_xact_lock(hashtextextended($1::text, 17))`, [employee.id]);
   const { rows: clash } = await sql.query(

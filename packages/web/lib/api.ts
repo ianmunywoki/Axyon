@@ -537,7 +537,7 @@ export interface JournalRequest {
   memo: string;
   lines: { account: string; name: string; debit?: number; credit?: number; dimensions?: { division?: string }; foreign?: { currency: string; amount: number } }[];
   /** For one waiting with dollars in it: the day's rate, to read beside the rate its lines imply. */
-  dayRate?: { date: string; rate: string } | null;
+  dayRate?: { date: string; rate: string; /** Who typed it, when it is more than 5% from the nearest day before or after it. */ typed?: { by: string; at: string; byPreparer: boolean; near: { date: string; rate: string } } } | null;
   /** The reader entered the rate it uses: someone else approves it ('no'), or the owner with a note while nobody else can. */
   rateApproval?: 'no' | 'note';
   /** Approved by the owner alone, who had also entered its rate. */
@@ -877,7 +877,7 @@ export interface PublicDoc {
 
 export interface TeamData {
   members: { id: string; name: string; email: string; role: string; roleId: string; status: string; joined: string; isOwner: boolean; isBrandManager: boolean; isYou: boolean }[];
-  invitations: { id: string; email: string; role: string; createdAt: string; expiresAt: string; by: string }[];
+  invitations: { id: string; email: string; role: string; createdAt: string; expiresAt: string; by: string; /** Sent to an address no longer accepted here: its link doesn't work. */ closed?: boolean }[];
   /** grants: "module:action", for the role's plain-English description (lib/access.ts describeRole). */
   roles: { id: string; name: string; isSystem: boolean; grants: string[] }[];
   canInvite: boolean;

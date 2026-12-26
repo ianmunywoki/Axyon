@@ -3,7 +3,7 @@ import { pgCode, type Sql } from '../db.js';
 import type { Deps } from '../deps.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../errors.js';
 import { assertAccountsInUse, audit, ledgerFor, lockCompany, NOT_BROUGHT_FORWARD, postEntry } from './books.js';
-import { assertJournalForeign, foreignHeld, rateApproval, rateFor } from './fx.js';
+import { assertJournalForeign, foreignHeld, rateApproval, rateDoubt, rateFor } from './fx.js';
 import { approvalLimit, DEFAULT_LIMITS } from './limits.js';
 import { cashAccounts } from './money-accounts.js';
 import { assertCan, type Actor } from './permissions.js';
@@ -551,6 +551,13 @@ export async function postJournal(sql: Sql, deps: Deps, actor: Actor, input: Jou
   return { status: 'posted' as const, id: entryId };
 }
 
+/** The day's rate as the approver reads it, with who typed it when it is far from the days around it. */
+function dayRateOf(rate: Awaited<ReturnType<typeof rateFor>>, doubt: Awaited<ReturnType<typeof rateDoubt>>, preparedBy: string) {
+  if (!rate || !doubt) return rate;
+  const { byId, ...typed } = doubt;
+  return { ...rate, typed: { ...typed, byPreparer: byId === preparedBy } };
+}
+
 export async function listJournalRequests(sql: Sql, actor: Actor) {
   assertCan(actor, 'journals', 'view');
   const { rows } = await sql.query<{ id: string; entry_date: string; memo: string; lines: unknown; total_minor: string; reason: string; status: string; prepared_by: string; preparer: string; prepared_at: string; decider: string | null; decided_at: string | null; decision_note: string | null; rate_sole_signer: boolean }>(
@@ -568,10 +575,12 @@ export async function listJournalRequests(sql: Sql, actor: Actor) {
     for (const r of rows) if (r.status === 'pending' && r.prepared_by !== actor.userId && (r.lines as { fx?: unknown }[]).some((l) => l.fx)) approval.set(r.id, await rateApproval(sql, actor, r.entry_date, r.prepared_by));
   }
   for (const r of rows) if (r.status === 'pending' && !rates.has(r.entry_date) && (r.lines as { fx?: unknown }[]).some((l) => l.fx)) rates.set(r.entry_date, await rateFor(sql, r.entry_date));
+  const doubts = new Map<string, Awaited<ReturnType<typeof rateDoubt>>>();
+  for (const [date, rate] of rates) doubts.set(date, await rateDoubt(sql, rate));
   return rows.map((r) => ({
     id: r.id, date: r.entry_date, memo: r.memo,
     lines: (r.lines as { account: string; fx?: { currency: string; amount: number } }[]).map(({ fx, ...l }) => ({ ...l, name: names.get(l.account) ?? l.account, ...(fx ? { foreign: fx } : {}) })),
-    ...(rates.has(r.entry_date) && (r.lines as { fx?: unknown }[]).some((l) => l.fx) ? { dayRate: rates.get(r.entry_date) ?? null } : {}),
+    ...(rates.has(r.entry_date) && (r.lines as { fx?: unknown }[]).some((l) => l.fx) ? { dayRate: dayRateOf(rates.get(r.entry_date) ?? null, doubts.get(r.entry_date) ?? null, r.prepared_by) } : {}),
     total: Number(r.total_minor), reason: r.reason, status: r.status,
     preparedBy: r.preparer, preparedAt: r.prepared_at, decidedBy: r.decider, decidedAt: r.decided_at, note: r.decision_note,
     canDecide: r.status === 'pending' && actor.can('journals', 'approve') && r.prepared_by !== actor.userId,
@@ -864,12 +873,13 @@ export async function controlAccounts(sql: Sql): Promise<Set<string>> {
 /** Every active account, for choosing one in a journal. */
 export async function listAccounts(sql: Sql, actor: Actor) {
   if (!actor.can('journals', 'view') && !actor.can('reports', 'view') && !actor.can('bills', 'view')) assertCan(actor, 'journals', 'view');
-  const { rows } = await sql.query<{ code: string; name: string; type: string; contra: boolean; currency: string | null }>(
-    `select a.code, a.name, a.type, a.is_contra as contra, m.currency from accounts a
-       left join money_accounts m on m.company_id = a.company_id and m.ledger_account = a.code and m.currency <> 'KES' where a.is_active order by a.code`);
+  const { rows } = await sql.query<{ code: string; name: string; type: string; contra: boolean; currency: string | null; archived: boolean }>(
+    `select a.code, a.name, a.type, a.is_contra as contra, nullif(m.currency, 'KES') as currency, m.archived_at is not null as archived from accounts a
+       left join money_accounts m on m.company_id = a.company_id and m.ledger_account = a.code where a.is_active order by a.code`);
   const control = await controlAccounts(sql);
-  // The currency only where it is a foreign one: a company without USD sees no such field.
-  return rows.map(({ currency, ...r }) => ({ ...r, control: control.has(r.code), ...(currency ? { currency } : {}) }));
+  // The currency only where it is a foreign one: a company without USD sees no such field. An archived money
+  // account says so: nothing can go through it (0052), so a form leaves it out.
+  return rows.map(({ currency, archived, ...r }) => ({ ...r, control: control.has(r.code), ...(currency ? { currency } : {}), ...(archived ? { archived } : {}) }));
 }
 
 // ------------------------------------------------------------------ cash flow
