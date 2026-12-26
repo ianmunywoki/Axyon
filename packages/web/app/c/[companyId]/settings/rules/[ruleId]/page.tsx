@@ -10,11 +10,10 @@ import { Chip } from '@/components/ProjectTabs';
 import { RuleForm, RulesNote } from '@/components/RuleForm';
 import { PageSkeleton } from '@/components/Skeleton';
 import { api, ApiError } from '@/lib/api';
-import { conditionWords, draftOf, recordPath, type RuleChoices, type RuleDetail, type RuleRun, runWords, STATUS_CHIP, stoppedWords, tellWords, triggerWhen } from '@/lib/rules';
+import { capital, conditionWords, draftOf, recordPath, type RuleChoices, type RuleDetail, type RuleRun, runWords, STATUS_CHIP, stoppedWords, tellWords, triggerWhen } from '@/lib/rules';
 import { useApi } from '@/lib/useApi';
 
 const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Nairobi' });
-const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /** One rule: when, if, then; whose it is; and its last fifty runs. Someone who may not see it gets "not found" from the API. */
 export default function RulePage() {

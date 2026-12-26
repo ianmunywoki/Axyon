@@ -66,7 +66,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
           <div key={g.title} style={{ display: 'contents' }}>
             <div className="group">{g.title}</div>
             {g.items.map((i) => (
-              <Link key={i.href} href={i.href} aria-current={pathname === i.href ? 'page' : undefined}>
+              <Link key={i.href} href={i.href} aria-current={pathname === i.href ? 'page' : pathname.startsWith(`${i.href}/`) ? 'true' : undefined}>
                 <span>{i.label}</span>
                 {i.meta && <span className="meta">{i.meta}</span>}
               </Link>

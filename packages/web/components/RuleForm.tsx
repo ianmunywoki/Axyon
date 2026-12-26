@@ -6,7 +6,7 @@ import '@/app/rules.css';
 import { ErrorNote } from '@/components/ErrorNote';
 import { ApiError } from '@/lib/api';
 import { parseMoney } from '@/lib/money';
-import { codeName, daysLabel, draftBody, type DraftCondition, emptyDraft, fieldName, type Named, opName, type RuleChoices, type RuleDraft, type RuleOp, triggerPick } from '@/lib/rules';
+import { capital, codeName, daysLabel, draftBody, type DraftCondition, emptyDraft, fieldName, type Named, opName, type RuleChoices, type RuleDraft, type RuleOp, triggerPick } from '@/lib/rules';
 
 /** Several from a list: a menu that adds one, and what is chosen, each with a way out. */
 function Several({ label, add, items, chosen, onChange }: { label: string; add: string; items: Named[]; chosen: string[]; onChange: (ids: string[]) => void }) {
@@ -109,8 +109,8 @@ export function RuleForm({ choices, initial, submit, onSave, onCancel }: {
               return (
                 <li key={c.key}>
                   <select className="select" aria-label={`${n}: what`} value={c.field} onChange={(e) => change(c.key, { field: e.target.value, op: t!.fields[e.target.value]!.type === 'amount' ? 'more_than' : 'is', one: '', many: [] })}>
-                    {fields.map(([k]) => <option key={k} value={k}>The {fieldName(k)}</option>)}
-                    {!fields.some(([k]) => k === c.field) && <option value={c.field}>The {fieldName(c.field)}</option>}
+                    {fields.map(([k]) => <option key={k} value={k}>{capital(fieldName(k))}</option>)}
+                    {!fields.some(([k]) => k === c.field) && <option value={c.field}>{capital(fieldName(c.field))}</option>}
                   </select>
                   <select className="select" aria-label={`${n}: how`} value={c.op} onChange={(e) => change(c.key, { op: e.target.value as RuleOp })}>
                     {f.ops.map((o) => <option key={o} value={o}>{opName(o, f.type)}</option>)}

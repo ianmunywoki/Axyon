@@ -34,6 +34,7 @@ export interface ChoiceField { type: FieldType; values?: string[]; ops: RuleOp[]
 export interface ChoiceTrigger { type: string; daysMin: number | null; daysMax: number | null; outsider: boolean; fields: Record<string, ChoiceField> }
 export interface RuleChoices { triggers: ChoiceTrigger[]; people: Named[]; roles: Named[]; clients: Named[]; suppliers: Named[]; stages: Named[] }
 
+export const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 /** What a rule can wait for: how it is chosen, and how it reads after "When". */
@@ -74,20 +75,21 @@ const typeOf = (c: RuleCondition): FieldType => (c.field === 'due' ? 'date' : c.
 /** One condition in words: "the amount is more than KES 50,000.00". */
 export function conditionWords(c: RuleCondition): string {
   const type = typeOf(c);
-  const what = `the ${fieldName(c.field)} ${opName(c.op, type)}`;
+  // "is one of" is for choosing; said aloud, "is urgent or high" is enough.
+  const what = `the ${fieldName(c.field)} ${c.op === 'one_of' ? 'is' : opName(c.op, type)}`;
   if (c.op === 'is_empty') return what;
-  const values = type === 'id' ? (c.names ?? [c.value].flat().map(() => null)).map((n) => n ?? `a ${fieldName(c.field)} you can’t see`)
+  const values = type === 'id' ? (c.names ?? [c.value].flat().map(() => null)).map((n) => n ?? 'one you can’t see')
     : [c.value].flat().map((v) => (type === 'amount' ? formatMoney(Number(v)) : type === 'date' ? formatDate(String(v)) : codeName(String(v))));
   return `${what} ${or(values)}`;
 }
 
-/** Who it tells: "the Accountants, Faith Wanjiru and Brian Otieno". A role is everyone who holds it. */
-export const tellWords = (t: Rule['tell']) => and([...t.roles.map((r) => `everyone with the role ${r.name}`), ...t.members.map((m) => m.name)]);
+/** Who it tells: "Faith Wanjiru, Brian Otieno and everyone with the role Accountant". People first, so no name reads as a role. */
+export const tellWords = (t: Rule['tell']) => and([...t.members.map((m) => m.name), ...t.roles.map((r) => `everyone with the role ${r.name}`)]);
 
 /** The whole rule: "When an invoice is 7 days late, tell everyone with the role Accountant." */
 export function sentence(r: Pick<Rule, 'trigger' | 'days' | 'match' | 'conditions' | 'tell'>): string {
   const each = r.conditions.map(conditionWords);
-  const conditions = !each.length ? '' : r.match === 'any' && each.length > 1 ? `, and either ${or(each)}` : `, and ${and(each)}`;
+  const conditions = !each.length ? '' : r.match === 'any' && each.length > 1 ? `, and either ${each.join(', or ')}` : `, and ${and(each)}`;
   return `When ${triggerWhen(r.trigger, r.days)}${conditions}, tell ${tellWords(r.tell)}.`;
 }
 

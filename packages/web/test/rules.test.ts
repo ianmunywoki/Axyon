@@ -17,12 +17,13 @@ describe('a rule in words', () => {
     expect(say(rule({ days: 1, conditions: [{ field: 'amount', op: 'more_than', value: 5_000_000 }], tell: { members: [{ id: 'f', name: 'Faith' }, { id: 'b', name: 'Brian' }], roles: [] } })))
       .toBe('When an invoice is 1 day late, and the amount is more than KES 50,000.00, tell Faith and Brian.');
     expect(sentence(rule({ trigger: 'request.opened', days: null, match: 'any', conditions: [{ field: 'priority', op: 'one_of', value: ['high', 'urgent'] }, { field: 'client', op: 'is_empty', value: null }] })))
-      .toBe('When a client’s request comes in, and either the priority is one of high or urgent or the client is not set, tell everyone with the role Accountant.');
+      .toBe('When a client’s request comes in, and either the priority is high or urgent, or the client is not set, tell everyone with the role Accountant.');
+    expect(sentence(rule({ tell: { members: [{ id: 'f', name: 'Faith' }], roles: [{ id: 'a', name: 'Accountant' }] } }))).toMatch(/tell Faith and everyone with the role Accountant\.$/);
     expect(sentence(rule({ trigger: 'bill.due', days: 0 }))).toMatch(/^When a bill is due today,/);
   });
   it('names a record only when the API gave its name', () => {
     expect(conditionWords({ field: 'client', op: 'is', value: 'c1', names: ['Zuri Foods'] })).toBe('the client is Zuri Foods');
-    expect(conditionWords({ field: 'client', op: 'is', value: 'c1', names: [null] })).toBe('the client is a client you can’t see');
+    expect(conditionWords({ field: 'client', op: 'is', value: 'c1', names: [null] })).toBe('the client is one you can’t see');
     expect(conditionWords({ field: 'client', op: 'is_not', value: 'c1' })).not.toContain('c1');
     expect(conditionWords({ field: 'due', op: 'less_than', value: '2026-12-31' })).toBe('the due date is before 31 Dec 2026');
   });

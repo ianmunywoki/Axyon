@@ -580,7 +580,7 @@ dialog.dialog::backdrop { background: rgba(10, 10, 12, 0.35); backdrop-filter: b
 .settings-nav .group { font-size: 12px; font-weight: 600; color: var(--ink-muted); padding: 16px 10px 4px; }
 .settings-nav a { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; color: var(--ink); }
 .settings-nav a:hover { background: var(--surface); text-decoration: none; }
-.settings-nav a[aria-current='page'] { background: var(--axis-soft); color: var(--axis); font-weight: 600; }
+.settings-nav a[aria-current] { background: var(--axis-soft); color: var(--axis); font-weight: 600; }
 .settings-nav .meta { margin-left: auto; font-size: 11px; color: var(--ink-muted); font-weight: 400; }
 @media (max-width: 900px) {
   .settings { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }

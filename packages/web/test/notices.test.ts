@@ -17,8 +17,8 @@ describe('"For you" on Home', () => {
   });
   it('says of a rule’s notice what happened, to which record and whose rule it was, and never a name it doesn’t have', () => {
     const late = { ...notice('rule_invoice_overdue', { number: 'INV-2026-0012', days: 7, run: 'r', by: 'u' }), subject: { type: 'invoice', id: 'i1' }, by: 'Faith Wanjiru' };
-    expect(noticeWords(late)).toEqual({ title: 'An invoice is 7 days late', detail: 'INV-2026-0012 · a rule of Faith Wanjiru', verb: 'Open it', path: '/invoices/i1' });
-    expect(noticeWords({ ...late, params: { days: 1 }, by: undefined })).toMatchObject({ title: 'An invoice is 1 day late', detail: 'a rule of someone who has left' });
+    expect(noticeWords(late)).toEqual({ title: 'An invoice is 7 days late', detail: 'INV-2026-0012 · set up by Faith Wanjiru', verb: 'Open it', path: '/invoices/i1' });
+    expect(noticeWords({ ...late, params: { days: 1 }, by: undefined })).toMatchObject({ title: 'An invoice is 1 day late', detail: 'Set up by someone who has left' });
     expect(noticeWords(notice('rule_bill_due', { days: 0 }))!.title).toBe('A bill is due today');
     expect(noticeWords({ ...notice('rule_stopped'), subject: { type: 'automation_rule', id: 'x' } })!.path).toBe('/settings/rules/x');
   });

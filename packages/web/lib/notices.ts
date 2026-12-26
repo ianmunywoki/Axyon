@@ -20,7 +20,7 @@ const request = (n: Notice, title: string): NoticeWords => ({
 
 /** From a company's own rule: the record's number, whose rule it was, and the way to the record. */
 const fromRule = (n: Notice, title: string, place: string, list = place): NoticeWords => ({
-  title, detail: [n.params.number, `a rule of ${n.by ?? 'someone who has left'}`].filter(Boolean).join(' · '), verb: 'Open it', path: n.subject ? `${place}/${n.subject.id}` : list,
+  title, detail: `${n.params.number ? `${n.params.number} · set` : 'Set'} up by ${n.by ?? 'someone who has left'}`, verb: 'Open it', path: n.subject ? `${place}/${n.subject.id}` : list,
 });
 /** About a rule itself, for its author and the owner. */
 const aboutRule = (n: Notice, title: string, detail: string): NoticeWords => ({ title, detail, verb: 'See the rule', path: n.subject ? `/settings/rules/${n.subject.id}` : '/settings/rules' });
@@ -55,7 +55,7 @@ const WORDS: Record<string, (n: Notice) => NoticeWords> = {
   rule_deal_moved: (n) => fromRule(n, 'A deal moved to another stage', '/pipeline/deals', '/pipeline'),
   rule_request_opened: (n) => fromRule(n, 'A client’s request came in', '/help-desk'),
   rule_request_late: (n) => fromRule(n, 'A client’s request missed its target', '/help-desk'),
-  rule_stopped: (n) => aboutRule(n, 'A rule has stopped', 'Axyon switched it off · it says why'),
+  rule_stopped: (n) => aboutRule(n, 'A rule has stopped', 'Axyon switched it off · its page says why'),
   rule_held: (n) => aboutRule(n, 'A rule is running too often', 'Some of its runs were left out · it stops if this goes on'),
   rules_full: () => ({ title: 'Rules have told you 50 things today', detail: 'The most in a day · what came after is left out, and is still on the records themselves', verb: '', path: null }),
   mail_failed: () => ({
