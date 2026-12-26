@@ -36,8 +36,10 @@ const upgrade = (pg: PGlite, sql: (s: string) => string = (s) => s) => asOwner(p
 async function before() {
   const pg = new PGlite();
   await pg.exec(`create role axyon_owner nosuperuser nocreatedb nocreaterole nobypassrls; create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin;
-                 create role axyon_public nologin; create role axyon_worker nologin; alter schema public owner to axyon_owner;`);
+                 create role axyon_public nologin; create role axyon_worker nologin; create role axyon_rules nologin; alter schema public owner to axyon_owner;`);
   await asOwner(pg, () => applyMigrations(asClient(pg), { files: files.filter((f) => f.name < '0060'), log: quiet }));
+  // Today's API asks when a membership ends (0065): lent, and taken back before the upgrade.
+  await pg.exec(`alter table memberships add column expires_at timestamptz, add column is_agent boolean not null default false`);
   const clock = { ms: Date.parse('2026-12-10T08:00:00Z') };
   const deps = defaultDeps(pgliteDatabase(pg), new SecretBox(randomBytes(32)), { now: () => new Date(clock.ms), passwordParams: { N: 2 ** 10, r: 8, p: 1 } });
   const app = buildApp(deps);
@@ -50,6 +52,7 @@ async function before() {
                  create function credit_used_later(uuid) returns boolean language sql as 'select false'; create function credit_counts(uuid) returns boolean language sql as 'select false'; create function credit_left(uuid) returns bigint language sql as 'select 0::bigint'`);
   const inv = (await o.c.post(`${o.base}/invoices`, { clientId, issueDate: '2026-12-01', termsDays: 14, lines: [{ description: 'Support', quantity: 1, rate: 100_000, vat: 'standard', account: '4010' }] })).body as { id: string };
   await pg.exec(`drop table invoice_trips; drop function credit_used_later(uuid), credit_counts(uuid), credit_left(uuid)`);
+  await pg.exec(`alter table memberships drop column expires_at, drop column is_agent`);
   const account = async (kind: string) => (await pg.query<{ id: string }>(`select id from money_accounts where company_id = $1 and kind = $2`, [o.companyId, kind])).rows[0]!.id;
   const [bank, mpesa] = [await account('bank'), await account('mpesa')];
   let n = 0;

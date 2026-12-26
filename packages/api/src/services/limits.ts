@@ -17,7 +17,7 @@ import { assertAmount, isUuid, optionalText } from './validate.js';
 // migration 0029a) and here, are exactly these seven. Wave 1 added stock adjustments (0028) and what
 // counts as an asset rather than a small item (0029). 23 Dec 2026 (AP-017): petty cash joins them,
 // and three keys are reserved for wave 2.
-export const LIMIT_KEYS = ['journal', 'stock_adjustment', 'asset_capitalisation', 'petty_cash', 'purchase_order', 'bank_charge_kept', 'fx_writeoff'] as const;
+export const LIMIT_KEYS = ['journal', 'stock_adjustment', 'asset_capitalisation', 'petty_cash', 'purchase_order', 'bank_charge_kept', 'fx_writeoff', 'agent_proposal'] as const;
 export type LimitKey = (typeof LIMIT_KEYS)[number];
 /**
  * Axyon's starting amounts, in cents:
@@ -27,18 +27,20 @@ export type LimitKey = (typeof LIMIT_KEYS)[number];
  *   - a petty cash voucher above KES 5,000 needs someone else's approval (as it has since 0015);
  *   - a charge of up to KES 500 that the bank kept out of a payment needs no second person (0060);
  *   - wave 2, not in use yet: an exchange difference of up to KES 5,000 written off without one. Purchase orders have no
- *     starting amount yet (null): the part that switches that limit on sets one.
+ *     starting amount yet (null): the part that switches that limit on sets one;
+ *   - wave 3, not in use yet (0065): the most an AI agent may put in one proposal, KES 250,000.
  */
 export const DEFAULT_LIMITS = {
   journal: 25_000_000, stock_adjustment: 1_000_000, asset_capitalisation: 500_000, petty_cash: 500_000,
   purchase_order: null, bank_charge_kept: 50_000, fx_writeoff: 500_000,
+  agent_proposal: 25_000_000,
 } as const satisfies Record<LimitKey, number | null>;
 /**
  * Keys the database takes and nothing uses yet. They are not on the Approval limits page and can't
- * be proposed through the API (limitsInUse). The wave 2 part that first uses one takes it out of
+ * be proposed through the API (limitsInUse). The part that first uses one takes it out of
  * this list, and gives `purchase_order` its starting amount.
  */
-export const RESERVED_LIMIT_KEYS: readonly LimitKey[] = ['purchase_order', 'fx_writeoff'];
+export const RESERVED_LIMIT_KEYS: readonly LimitKey[] = ['purchase_order', 'fx_writeoff', 'agent_proposal'];
 /** The highest limit a company may set: KES 100 million. Zero means every journal waits for a second person. */
 const MAX_LIMIT = 10_000_000_000;
 

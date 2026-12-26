@@ -28,8 +28,10 @@ describe('0064 on a database with credit in it', () => {
       await pg.exec('reset role');
     };
     await pg.exec(`create role axyon_owner nosuperuser nocreatedb nocreaterole nobypassrls; create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin;
-                   create role axyon_public nologin; create role axyon_worker nologin; alter schema public owner to axyon_owner;`);
+                   create role axyon_public nologin; create role axyon_worker nologin; create role axyon_rules nologin; alter schema public owner to axyon_owner;`);
     await upTo((n) => n < '0064');
+    // Today's API reads whether a membership ends, and whether its holder is an AI agent (0065): lent until then.
+    await pg.exec(`alter table memberships add column expires_at timestamptz, add column is_agent boolean not null default false`);
     const clock = { ms: Date.now() };
     const deps = defaultDeps(pgliteDatabase(pg), new SecretBox(randomBytes(32)), { now: () => new Date(clock.ms), passwordParams: { N: 2 ** 10, r: 8, p: 1 } });
     const app = buildApp(deps);
@@ -62,6 +64,7 @@ describe('0064 on a database with credit in it', () => {
       (await pg.query(`select id, amount_minor::text as v from client_credits order by id`)).rows, (await pg.query(`select id, receipt_id from client_credit_uses order by id`)).rows,
       (await pg.query(`select id, status from invoices order by id`)).rows,
     ];
+    await pg.exec(`alter table memberships drop column expires_at, drop column is_agent`);
     const was = await look();
     await upTo(() => true);
     expect(await look()).toEqual(was);

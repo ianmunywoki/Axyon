@@ -758,11 +758,11 @@ describe('petty cash under the co-signed limit rule (AP-017)', () => {
   const limits = () => `${base}/approval-limits`;
   const pending = (body: { pending: { key: string; id: string }[] }) => body.pending.find((c) => c.key === 'petty_cash')!;
 
-  it('sets the limit keys to exactly the seven, with two reserved and off the page', async () => {
-    const keys = ['journal', 'stock_adjustment', 'asset_capitalisation', 'petty_cash', 'purchase_order', 'bank_charge_kept', 'fx_writeoff'];
+  it('sets the limit keys to exactly the eight, with three reserved and off the page', async () => {
+    const keys = ['journal', 'stock_adjustment', 'asset_capitalisation', 'petty_cash', 'purchase_order', 'bank_charge_kept', 'fx_writeoff', 'agent_proposal'];
     expect([...LIMIT_KEYS]).toEqual(keys);
-    expect(DEFAULT_LIMITS).toEqual({ journal: 25_000_000, stock_adjustment: 1_000_000, asset_capitalisation: 500_000, petty_cash: 500_000, purchase_order: null, bank_charge_kept: 50_000, fx_writeoff: 500_000 });
-    expect([...RESERVED_LIMIT_KEYS]).toEqual(['purchase_order', 'fx_writeoff']);
+    expect(DEFAULT_LIMITS).toEqual({ journal: 25_000_000, stock_adjustment: 1_000_000, asset_capitalisation: 500_000, petty_cash: 500_000, purchase_order: null, bank_charge_kept: 50_000, fx_writeoff: 500_000, agent_proposal: 25_000_000 });
+    expect([...RESERVED_LIMIT_KEYS]).toEqual(['purchase_order', 'fx_writeoff', 'agent_proposal']);
     for (const table of ['approval_limits', 'approval_limit_changes']) {
       const { def } = await one<{ def: string }>(`select pg_get_constraintdef(oid) as def from pg_constraint where conname = $1`, [`${table}_key_check`]);
       expect([...def.matchAll(/'([a-z_]+)'/g)].map((m) => m[1])).toEqual(keys);
