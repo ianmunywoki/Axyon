@@ -26,7 +26,7 @@ describe('a company from before the rule', () => {
   it('that charged VAT and never ticked the box is warned, and loses nothing', async () => {
     const pg = new PGlite();
     await pg.exec(`create role axyon_owner nosuperuser nocreatedb nocreaterole nobypassrls; create role axyon_app nologin; create role axyon_auth nologin; create role axyon_provisioner nologin;
-                   create role axyon_public nologin; create role axyon_worker nologin; alter schema public owner to axyon_owner;`);
+                   create role axyon_public nologin; create role axyon_worker nologin; create role axyon_rules nologin; alter schema public owner to axyon_owner;`);
     const migrate = async (some: typeof files) => {
       await pg.exec('set role axyon_owner');
       try {
@@ -36,6 +36,8 @@ describe('a company from before the rule', () => {
       }
     };
     await migrate(files.filter((f) => f.name < GUARD));
+    // Today's API asks when a membership ends (0065): lent, and taken back before the upgrade.
+    await pg.exec(`alter table memberships add column expires_at timestamptz, add column is_agent boolean not null default false`);
     const clock = { ms: Date.parse('2026-12-10T08:00:00Z') };
     const app = buildApp(defaultDeps(pgliteDatabase(pg), new SecretBox(randomBytes(32)), { now: () => new Date(clock.ms), passwordParams: { N: 2 ** 10, r: 8, p: 1 } }));
     await app.ready();
@@ -55,6 +57,7 @@ describe('a company from before the rule', () => {
                     select $1::uuid, i.company_id, i.client_id, i.lines, 30, 'monthly', 20, false, '2026-12-20', '2026-12-20', i.created_by from invoices i`, [schedule]);
     // As it really stood: VAT charged by a company whose box nobody ever ticked.
     await pg.query(`update companies set vat_registered = false`);
+    await pg.exec(`alter table memberships drop column expires_at, drop column is_agent`);
     const issued = async () => (await pg.query(`select number, vat_minor::int as vat, gross_minor::int as gross, lines from invoices`)).rows;
     const before = await issued();
 
