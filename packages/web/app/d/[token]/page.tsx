@@ -79,7 +79,7 @@ export default function PublicDocumentPage() {
     legalName: doc.issuer?.legalName ?? name,
     tradingName: doc.issuer?.tradingName ?? null,
     kraPin: doc.issuer?.kraPin ?? null,
-    vatRegistered: true,
+    vatRegistered: doc.issuer?.vatRegistered ?? true,
     address: doc.issuer?.address ?? null,
     phone: doc.issuer?.phone ?? null,
     email: doc.issuer?.email ?? null,

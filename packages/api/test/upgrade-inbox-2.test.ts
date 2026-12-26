@@ -47,7 +47,10 @@ async function before() {
   open.push({ close: async () => { await app.close(); await pg.close(); } });
   const o = await onboard({ app, clock, pg } as unknown as Kit, 'ian@decided.co.ke', 'Decided Ltd');
   const clientId = (await o.c.post(`${o.base}/clients`, { name: 'Jaribio Clinic', kraPin: 'P051400012B' })).body.id as string;
+  // Today's API reads an invoice's trips (0063), which this older database has no place for: lent for the one invoice.
+  await pg.exec(`create table invoice_trips (invoice_id uuid, line_no integer, trip_id uuid, km numeric, amount_minor bigint, released_at timestamptz); grant select on invoice_trips to axyon_app`);
   const inv = (await o.c.post(`${o.base}/invoices`, { clientId, issueDate: '2026-12-01', termsDays: 14, lines: [{ description: 'Support', quantity: 1, rate: 100_000, vat: 'standard', account: '4010' }] })).body as { id: string };
+  await pg.exec(`drop table invoice_trips`);
   await pg.exec(`alter table memberships drop column expires_at, drop column is_agent`);
   const account = async (kind: string) => (await pg.query<{ id: string }>(`select id from money_accounts where company_id = $1 and kind = $2`, [o.companyId, kind])).rows[0]!.id;
   const [bank, mpesa] = [await account('bank'), await account('mpesa')];

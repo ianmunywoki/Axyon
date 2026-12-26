@@ -288,7 +288,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
   attention.push(...(await moduleAttention(sql, actor, today)));
   // VAT charged, or about to be, by a company whose details say it isn't registered.
   const vat = await vatNotRegistered(sql, actor);
-  if (vat) attention.push({ kind: 'vat_not_registered', tone: 'critical', count: vat.invoices, amount: vat.amount, repeating: vat.repeating, quotes: vat.quotes });
+  if (vat) attention.push({ kind: 'vat_not_registered', tone: 'critical', count: vat.invoices, amount: vat.amount, repeating: vat.repeating, quotes: vat.quotes, drafts: vat.drafts, assets: vat.assets });
   // The owner looks over who can do what at least every 90 days (an access review).
   const review = await rolesReviewDue(sql, deps, actor);
   if (review) attention.push({ kind: 'roles_review', tone: 'warning', lastAt: review.lastAt });
@@ -333,7 +333,7 @@ export async function homeSummary(sql: Sql, deps: Deps, actor: Actor) {
  */
 export const ATTENTION_ORDER = [
   'payment_disputed', 'arrivals_to_confirm', 'overdue', 'bills_due', 'requests_late', 'my_tasks', 'crm_followups',
-  'pay_run_waiting', 'claims_waiting', 'petty_cash_waiting', 'leave_waiting', 'journals_waiting', 'limit_change_waiting', 'asset_disposals_waiting',
+  'pay_run_waiting', 'claims_waiting', 'petty_cash_waiting', 'leave_waiting', 'journals_waiting', 'limit_change_waiting', 'asset_disposals_waiting', 'asset_additions_waiting',
   'orders_to_approve', 'bills_to_match', 'stock_counts_waiting', 'money_in_waiting_approval', 'payouts_to_approve', 'settlement_held', 'payout_unseen', 'money_parked',
   'asset_renewals', 'due_soon', 'quotes_accepted', 'recurring_drafts', 'depreciation_ready', 'claims_to_pay', 'vat_return', 'wht_certificates', 'roles_review',
 ] as const;

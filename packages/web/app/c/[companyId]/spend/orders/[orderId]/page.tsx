@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { ErrorNote } from '@/components/ErrorNote';
+import { useCompany } from '@/components/Shell';
 import { PageSkeleton } from '@/components/Skeleton';
 import { SpendTabs } from '@/components/SpendTabs';
 import { api, ApiError } from '@/lib/api';
@@ -140,6 +141,7 @@ export default function OrderPage() {
 
 /** The supplier's invoice against this order. What it bills is checked against what was ordered and what arrived. */
 function BillForm({ companyId, order, anyIn, onCancel, onDone }: { companyId: string; order: OrderDetail; anyIn: boolean; onCancel: () => void; onDone: (billId: string) => void }) {
+  const { vatRegistered } = useCompany();
   const [rows, setRows] = useState(() => order.lines.map((l) => ({ line: l.line, quantity: Math.max(0, l.received - l.billed) > 0 ? String(Math.max(0, l.received - l.billed)) : '', price: amount(l.unitPrice) })));
   const [billDate, setBillDate] = useState(todayIso());
   const [reference, setReference] = useState('');
@@ -208,7 +210,7 @@ function BillForm({ companyId, order, anyIn, onCancel, onDone }: { companyId: st
         <label className="field"><span className="label">Bill date</span><input className="input" type="date" value={billDate} max={todayIso()} onChange={(e) => setBillDate(e.target.value)} required /></label>
         <label className="field"><span className="label">Their invoice number</span><input className="input mono" value={reference} maxLength={80} onChange={(e) => setReference(e.target.value)} /></label>
       </div>
-      <label className="field"><span className="label">eTIMS invoice number</span><input className="input mono" value={etims} maxLength={80} onChange={(e) => setEtims(e.target.value)} /><span className="hint">As printed on their invoice. Without it, the VAT can’t be claimed and is added to the cost.</span></label>
+      <label className="field"><span className="label">eTIMS invoice number</span><input className="input mono" value={etims} maxLength={80} onChange={(e) => setEtims(e.target.value)} /><span className="hint">As printed on their invoice. {vatRegistered ? 'Without it, the VAT can’t be claimed and is added to the cost.' : 'You aren’t registered for VAT, so any VAT is added to the cost.'}</span></label>
       {warnings.length > 0 && (
         <div className="alert alert-warning" role="note">
           <AlertTriangle size={16} aria-hidden />

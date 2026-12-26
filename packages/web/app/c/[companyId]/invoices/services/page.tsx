@@ -1,6 +1,6 @@
 'use client';
 
-import { startingVat } from '@axyon/ledger';
+import { chargesVat, startingVat } from '@axyon/ledger';
 import { Pencil, Plus } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
@@ -11,7 +11,7 @@ import { useCompany } from '@/components/Shell';
 import { SortTh } from '@/components/SortTh';
 import { api, ApiError, type CatalogueItem, type VatCode } from '@/lib/api';
 import type { EtimsCodes } from '@/lib/etims';
-import { DIVISIONS, REVENUE_ACCOUNTS, VAT_OPTIONS } from '@/lib/labels';
+import { DIVISIONS, REVENUE_ACCOUNTS, VAT_OPTIONS, vatOptions } from '@/lib/labels';
 import { formatMoney, parseMoney } from '@/lib/money';
 import { type Column, useRowMotion, useSort } from '@/lib/sort';
 import { useApi } from '@/lib/useApi';
@@ -108,7 +108,7 @@ export default function ServicesPage() {
                     {i.description && <span className="small muted" style={{ display: 'block' }}>{i.description}</span>}
                   </td>
                   <td>{i.division ?? <span className="muted">–</span>}</td>
-                  <td>{VAT_OPTIONS.find((v) => v.value === i.vat)?.label}</td>
+                  <td>{vatOptions(vatRegistered, i.vat).find((v) => v.value === i.vat)?.label}{!vatRegistered && chargesVat(i.vat) && <span className="small muted" style={{ display: 'block' }}>Not added: you aren’t registered</span>}</td>
                   <td className="num figure">{formatMoney(i.unitPrice)}{i.unit && <span className="small muted"> / {i.unit}</span>}</td>
                   <td>
                     {i.kra ? <span className="mono small" title={`Item code ${i.kra.itemCode}`}>{i.kra.itemClass} · {i.kra.taxType}</span> : <span className="muted">–</span>}
@@ -146,7 +146,7 @@ export default function ServicesPage() {
             <div className="field">
               <label htmlFor="s-vat">VAT</label>
               <select id="s-vat" className="select" value={form.vat} onChange={(e) => setForm({ ...form, vat: e.target.value as VatCode })}>
-                {VAT_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                {vatOptions(vatRegistered, data?.find((i) => i.id === form.id)?.vat).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
               </select>
             </div>
           </div>

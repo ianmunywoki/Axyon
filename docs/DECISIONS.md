@@ -3865,7 +3865,7 @@ A finding of the plan for plans and seats (F1 and F2), confirmed by its security
 **Not verified here**: that no open server with the old page can be reached from outside (Theo checks). The page was not looked at in a browser.
 ## 2026-12-25 · No VAT for a company that isn't registered
 
-A finding of the plan for plans and seats (F7), confirmed by its security reading (G2). Migration `0061a`, which sorts after 0061 and before what is still open.
+A finding of the plan for plans and seats (F7), confirmed by its security reading (G2). Migration `0061a_vat_unregistered.sql`. Closed after Fable's review of 25 Dec (M1 to M6 and the cheap Lows).
 
 ### What was wrong
 
@@ -3874,10 +3874,18 @@ Every new line started at 16% VAT, and nothing compared it with "Registered for 
 ### What was built
 
 - **Refused in the API**: an invoice, a quote or a repeating invoice with a line at 16% or 8%, while Company details say "not registered" (`VAT_NOT_REGISTERED`). Turning an older quote into an invoice goes the same way. Nothing is saved.
-- **Refused in the database** for SQL as the app's role: `guard_vat_registered` on `invoices`, `quotes`, `credit_notes`, `recurring_invoices` and `recurring_invoice_drafts`, by the figures and by the lines.
+- **An asset sold** asks the same question, when the sale is asked for and again when it is approved. One asked for with VAT before the company left the register can only be declined.
+- **Refused in the database** for SQL as the app's role: `guard_vat_registered` on `invoices`, `quotes`, `recurring_invoices`, `recurring_invoice_drafts`, `asset_disposals`, `bills` and `petty_cash_vouchers`, by the figures and by the lines.
+- **Credit notes, for every company**: all the credit notes of an invoice together take back no more VAT than it charged (`guard_credit_note_vat`, which locks the invoice first). The API gives back at most what a line has left, so small parts rounded up no longer add up to a few cents too much.
+- **The entry shows the VAT the document shows, for every company**: the ledger's rules for an invoice, a credit note and a bill are re-created whole with that one condition more. An invoice "without VAT" can't credit output VAT behind it.
+- **VAT the company pays stays in the cost** (`billEntry`, `claimsVat`): on a bill, on a bill from a purchase order, and in petty cash, where none is entered beside the amount. A voucher waiting from before can only be turned down and written again. See item 4 below.
 - **One answer to "what does a new line start with"**: `startingVat` in the ledger package. The document editor, services, goods, bills, purchase orders, a project's time and a won deal's quote all ask it. A test fails if one writes 16% for itself again.
 - **The editor** offers no 16% or 8% to such a company, takes them off a copied invoice, an older draft or a service, and says why beside the total.
-- **Home** tells whoever can change Company details, in red, when invoices, repeating invoices or quotes charge VAT and the details say "not registered".
+- **Home** tells whoever can change Company details, in red, when invoices, repeating invoices, waiting drafts, quotes or assets sold charge VAT and the details say "not registered". It counts what was made while the box was not ticked, so ticking and unticking it hides nothing, and it reads only changes by someone whose role may make them. An invoice brought in counts if it is dated since the company joined.
+- **The Repeating page, and each schedule and draft on it, say that it waits and why**, and that the dates are kept: after registering, drafts are made for the months between too, with VAT, so each one is to be checked.
+- **The client's paper says nothing of VAT** when the company wasn't registered on the day (the answer is kept on the document with the company's other details). Only a document that did charge VAT shows it. "Exempt" and "0%" are statements about the sale that nobody has confirmed.
+- **The refusal is worded as Axyon's own rule**, and names no code. On the forms such a company's lines are called "No VAT".
+- **`docs/DEPLOY.md`** says what the update does and has the query that lists the companies it touches. A test runs that query on a database from before, then upgrades it.
 - **Company details**: ticking or unticking the box says what to check next, because services and repeating invoices keep the VAT they had.
 
 ### Decided while building
@@ -3886,7 +3894,7 @@ Every new line started at 16% VAT, and nothing compared it with "Registered for 
 - **Invoices brought in from earlier records keep their VAT.** They were issued before Axyon, perhaps while the company was registered (Theo, 25 Dec).
 - **A repeating invoice that charges VAT makes no draft** while the company isn't registered. It stays due, holds up no other, and carries on if the company registers again. Before, a draft would have waited that nobody could issue.
 - **"Zero-rated" is let through**: it charges nothing. Whether such a company should use it is below.
-- **Bills and purchase orders** start without VAT for such a company, but VAT on them isn't refused: a supplier may charge it.
+- **Bills and purchase orders** start without VAT for such a company, but VAT on them isn't refused: a supplier may charge it. It goes into the cost. **This is the careful side until the accountant answers**: VAT claimed wrongly is owed back, and VAT left in the cost can be claimed later.
 - **No row was changed.** What was issued stays as it is.
 
 ### For the accountant to confirm (nothing here is settled, and no tax source was checked)
@@ -3894,22 +3902,122 @@ Every new line started at 16% VAT, and nothing compared it with "Registered for 
 1. That a company not registered for VAT may not show VAT on an invoice. It is the reason for the refusal.
 2. **Which code its lines should carry.** Axyon has standard, reduced, zero and exempt, and none for "not registered". `exempt` is used, because it adds nothing. The VAT page then counts those sales as exempt. eTIMS already sends such a company's lines as KRA type D, whatever the code.
 3. Whether "Zero-rated" should be closed to it.
-4. **Bills**: such a company can still have a bill's VAT booked as claimable (1160) if someone chooses 16%, and an eTIMS number and PIN are there. Probably it should stay in the cost.
+4. **VAT it pays**: on a bill, a purchase order's bill or a petty cash receipt, such a company claims nothing now, and the VAT is part of the cost. Is that right, also for one that registers later and still holds the goods?
 5. How to put right invoices that already charged VAT: credit and issue again, and what to do about VAT already collected.
 6. An invoice dated before the day a company registered, or left the register. Axyon knows only "yes" or "no" today, not since when.
+7. What such a company's paper should say about VAT, if anything. It says nothing now.
+8. A sale of an asset by such a company: whether any VAT can fall due on it.
+9. A credit note for an invoice that charged VAT, made after the company left the register: KRA's eTIMS is sent no VAT for such a company, so this credit note stays unsent and says so.
+
+### What this rule does not cover
+
+- **A journal typed by hand** to output VAT (2100) or input VAT (1160). It follows the journal rules: a second person where the company asks for one.
+- **Invoices brought in from earlier records**: they keep their VAT, and post none.
+- **Documents issued before**: nothing is changed or reprinted. Home names them.
+- **Services and goods** that carry 16% keep that code. It is never added while the company isn't registered, and the services list says so.
 
 ### For Ian to confirm
 
 - The refusal has no way round in the app: whoever is registered ticks the box first (`settings:edit`).
-- Before go-live, look at RADD's own "Registered for VAT" and at what Home says.
+- **Is RADD Limited registered for VAT?** Asked for the 27th; no answer yet, so nothing is recorded here as one. Until its box is ticked, RADD's own Axyon refuses invoices with VAT.
 
 ### Tests
 
-New: `vat-unregistered.test.ts` (13). About twenty test files made a company and charged VAT without saying it was registered; each now says so, through `vat-kit.ts`. No expectation was changed. The sample data follows the company's own answer too: it stopped half-way in a company that wasn't registered.
+New: `vat-unregistered.test.ts` (22, with the migrations run by an ordinary owner), `upgrade-vat-unregistered.test.ts` (1), `vat-paper.test.ts` (4). About twenty-two test files made a company and charged VAT without saying it was registered; each now says so, through `vat-kit.ts`. No expectation was changed. The sample data follows the company's own answer too: it stopped half-way in a company that wasn't registered.
 
 ### Still to do
 
 - **Every branch still open whose tests sign a company up and charge VAT** needs the same line after signing up: `await registerForVat(pg, signup.body.companyId)`.
 - **Document templates, goods on invoice lines and credit (0062 to 0064)** were not in this base. Where they start a line or copy one, they should ask `startingVat`.
+- **Home doesn't ask every owner once whether the company is registered.** It warns only one that charges VAT. A registered company that has charged none yet finds its lines at "No VAT", with the reason beside the total.
+- A tab left open keeps the old answer until it is loaded again. The server refuses all the same.
 - A date for registration (item 6), once the accountant has answered.
 - The pages were not looked at in a browser.
+## 2026-12-25 · Goods, mileage and assets: three gaps closed
+
+Three things the wave 1 parts left under "Still to do" (stock, 22 Dec; assets, 17 Dec; "Wave 1 joined"). Migration `0063_stock_asset_gaps.sql`.
+
+### 1. Goods on an invoice line
+
+- **Where they leave from, and which ones.** Under a line that sells a stocked item, the invoice form shows the places it is kept and how many are there. For an item kept by serial number it lists the numbers there; as many are chosen as are sold, or "Take the oldest". The API takes `stockLocationId` and `serials` on each line. Left out, it does as before (the main location, the oldest there) and the invoice says which it took.
+- **Kept on the invoice.** The place and the serial numbers are written on the line when it is issued, and never change.
+- **Printed where the company wants them.** Settings › Company details › Goods and stock has two choices: serial numbers (on to start with) and the place (off to start with). They apply to invoices issued from then on. The words are fixed at issue, so an invoice already out keeps what it said. The client's link shows those words and nothing else: `public_lines()` lets one more field through, `detail`, never the ids or the numbers a company chose not to print.
+- **A credit note brings the same ones back**, to the place they left, at what they went out at, and prints them. Where only part of a line comes back, the serial numbers have to be named: Axyon doesn't guess. An invoice from before this part has them from its stock movements.
+- **A serial number can't be sold twice.** 0028 checked after each movement that a number is in one place at most. On PostgreSQL two sessions at the same moment each saw it in stock and both sold it. Now a movement of a serial number waits for any other of the same number (`guard_serial_movement`), and a transaction that reads an old picture is refused. Race-tested; the test fails without the lock.
+- **The line and the stock movements agree, in the database, both ways** (`check_invoice_goods`): an invoice can't name a serial number or a place that nothing left from, and nothing leaves stock on an invoice that doesn't say so. What comes back is a serial number, batch and place that invoice sold and has not had back (`check_goods_back`). Before, a number sold to a second client could be "returned" on the first client's invoice.
+- **Postings are unchanged**: Dr 5050, Cr 1200, and the mirror of it.
+
+### 2. Mileage onto invoices
+
+- The invoice form offers the client's billable trips not billed yet: one line for each vehicle, project and rate. The kilometres and the rate are the trips' own, whatever the request says; the words, VAT and revenue type can be changed.
+- `invoice_trips` ties each trip to its line. **One live invoice line a trip** is a unique index. The database also holds that the trip is billable, on a project of the invoice's client, and that the line is the sum of its trips.
+- **Freed when the line has been credited in full**, by one credit note or several, or when the whole invoice is. Part of a line credited frees nothing. The row stays, with the credit note that freed it.
+- It takes `invoices:create` and `assets:view`. The Accountant and the Owner have both. **Billing does not see vehicles, so it is not offered trips**, and a request from Billing that names one is refused before anything is read. By SQL, Billing can read `invoice_trips` (a trip's id, kilometres and amount), which says no more than the invoice does; the trip itself stays closed to it.
+- The asset's page says which invoice each trip is on; Vehicles says how much waits to be billed.
+- Posted as part of the invoice's own entry (Time and materials, 4020, unless changed).
+
+### 3. An asset without a bill
+
+| How it came | Entry | Who |
+| --- | --- | --- |
+| Owned before Axyon | Dr cost, Cr accumulated depreciation, Cr 3400 Opening balance equity. As it was; the database now holds every side of it | The company's owner alone |
+| Put in by the owners | Dr cost, Cr **3050 Capital introduced by the owners** (new account) at its worth that day | The owner alone, or asked for and approved |
+| Paid for, with no bill | Dr cost, Cr the bank, M-Pesa or Wise account it was paid from | The owner alone, or asked for and approved |
+
+- **The second person.** Both new kinds touch money or equity. As with journals and disposals, the company's registered owner records one alone; anyone else with `assets:create` asks, and someone else with `assets:approve` decides. A partner on the Owner role is not the registered owner, so theirs waits too. Nothing is posted or registered before that. A request can't be edited: it is withdrawn and asked for again, so nobody approves something other than what they read. Held in the database as well (`asset_additions`, `guard_asset_addition`, the ledger rule, `check_asset_addition`).
+- **This is stricter than the journal rule in one place**: a small journal to 3050 needs no second person, and an asset put in by the owners always does.
+- **Never into a locked month.** An asset bought in a closed month keeps its real date in the register, and goes into the books on a day still open. The next depreciation run catches up from the month it was bought.
+- **Accumulated depreciation** is only for an asset from before Axyon. One put in by the owners comes in at its fair value that day, and one just paid for has none.
+- **KES 5,000 and below** (the `asset_capitalisation` limit) is refused as an asset, here as everywhere, and sent to Small items.
+- **3050 and not 3000.** Share capital changes only with an allotment of shares. So what the owners give for no shares has a line of its own on the balance sheet, "Capital introduced".
+- `journal_rule_asset` (0029a) is re-created whole with one branch added and the opening asset's sides pinned. 0029a asks later parts not to re-create a rule; the source type `asset` is shared, so a new branch had to go inside it. No other open part re-creates it.
+- New grant pair on the Roles page: asks to add an asset with no bill, and approves it. Axyon stops anyone approving their own.
+
+### Tests
+
+`stock-asset-gaps.test.ts` (24: each posting line by line, each refusal, permissions, another company, and forgeries by SQL as the app's role), `stock-asset-gaps.race.test.ts` (4, PostgreSQL 17), `upgrade-stock-asset-gaps.test.ts` (1), `goods.test.ts` in the web app (2); six routes in the access matrix. Two existing tests changed because the rule did: what an invoice says of its goods has more in it, and the New asset page no longer needs sight of bills (the bill's own way still does).
+
+`upgrade-inbox.test.ts` and `upgrade-inbox-2.test.ts` issue an invoice with today's API on a database from before 0063. They are lent an empty `invoice_trips` for that one invoice, as the first already was 0059's columns. What they check is unchanged.
+
+Every changed page was opened in a browser at 1440 and 390 wide, with the printed invoice and the client's link.
+
+### The review of pull request 86, and what closed it
+
+Fable read `6f71459`: one High, three Medium, six Low. Each one closed has a forged test, as the app's role.
+
+- **H1. A credit note's lines could say anything.** They could name more on a line than it was charged, and so free trips that had not been credited. Now, in the database, each line names a line of its invoice, the lines add up to what the credit note credits, and no line has more back than it charged (`guard_credit_note_lines`). A credit note with no lines at all still stands, and credits no line.
+- **M1. Approving an asset was refused to people who may only approve.** 0058 asked `assets:create` of whoever writes `asset.added`. `activity_event_allowed` is re-created whole, so that `assets:approve` will do as well.
+- **M2. The asset registered could differ from the one approved.** Name, tag (where one was asked for), condition, serial number, location, warranty, insurance and notes are now compared too.
+- **M3. The words printed under a line could differ from what was sold.** The place's name and the printed words must be the line's own, on invoices and credit notes (`goods_detail_agrees`).
+- **L1.** An asset can't go into the books on a day still to come, by Kenya's date. **L2.** A refusal needs its reason, in the database as well. **L3.** The small-items limit is checked again at approval. **L4.** A line with trips asks for `assets:view` before anything is read.
+- **L5 is left as it is**: Billing can read `invoice_trips` by SQL. Crediting an invoice reads that table with the person's own rights, so closing it would stop Billing crediting mileage, to hide what the invoice already says.
+- **L6 is under Still to do.**
+
+### For Ian
+
+- **Serial numbers print on invoices unless you turn it off**; the place they left from doesn't unless you turn it on.
+- **Billing can't bill mileage**, because it can't see vehicles. Say if it should.
+- **You record an asset with no bill alone; everyone else needs approval**, for the owners' capital too, whatever the amount.
+
+### For the accountant
+
+- Assets put in by the owners go to 3050, not to share capital or the directors' current account (2400). If the company is to pay the owner back, it is a debt and belongs in 2400: that is a journal today.
+- Fair value on the day as the cost of such an asset, and no depreciation before it came in.
+- VAT on mileage charged to a client: the line starts at the standard rate, as part of the service.
+- An asset paid for with no bill is booked at all that was paid. No input VAT is claimed, and whether its cost and capital allowances stand with KRA without an eTIMS invoice is for them to say. None of this was checked against a source.
+
+### Not verified
+
+- KRA: nothing about what goes to eTIMS changed.
+- The commit that closed the review has not been reviewed itself. It is before merge (DELIVERY, section 5).
+
+### Still to do
+
+- **An asset paid straight from a bank or M-Pesa account has no payment record** (L6), only its journal entry. Statement matching has nothing to match that line to. For the bank matching parts (0068 and on).
+- **Rollback needs one step.** The code from before this part doesn't write the place on a line, so it can't sell stocked goods while `stock_movements_with_lines` is there. See the pull request.
+- An asset paid for out of a petty cash box: the box has its vouchers, and they book to expenses.
+- An asset owed to a director (Cr 2400).
+- Choosing the batch on an invoice line. The earliest to expire still goes first.
+- A long list of serial numbers on one line (some 300 or more) runs past the page on the printed invoice.
+- Quotes and repeating invoices don't choose places or serial numbers; the invoice made from them takes the oldest at the main location, and says so.
+- Correcting a fuel or trip entry, and a picker for the claim or voucher behind a fuel entry, as before.

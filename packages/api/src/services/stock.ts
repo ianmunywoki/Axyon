@@ -60,12 +60,19 @@ export const lineValue = (qtyMilli: number, unitPriceMinor: number): number => s
 
 // ------------------------------------------------------------------ settings
 
-export interface StockConfig { enabled: boolean; valuation: Valuation; allowNegative: boolean }
+export interface StockConfig {
+  enabled: boolean; valuation: Valuation; allowNegative: boolean;
+  /** What an invoice prints about its goods: their serial numbers, and the place they left from. */
+  invoiceSerials: boolean; invoiceLocation: boolean;
+}
 
 export async function stockConfig(sql: Sql): Promise<StockConfig> {
-  const { rows } = await sql.query<{ enabled: boolean; valuation: Valuation; allow_negative: boolean }>(`select enabled, valuation, allow_negative from stock_settings`);
+  const { rows } = await sql.query<{ enabled: boolean; valuation: Valuation; allow_negative: boolean; invoice_serials: boolean; invoice_location: boolean }>(
+    `select enabled, valuation, allow_negative, invoice_serials, invoice_location from stock_settings`);
   const r = rows[0];
-  return r ? { enabled: r.enabled, valuation: r.valuation, allowNegative: r.allow_negative } : { enabled: false, valuation: 'average', allowNegative: false };
+  return r
+    ? { enabled: r.enabled, valuation: r.valuation, allowNegative: r.allow_negative, invoiceSerials: r.invoice_serials, invoiceLocation: r.invoice_location }
+    : { enabled: false, valuation: 'average', allowNegative: false, invoiceSerials: true, invoiceLocation: false };
 }
 
 /** Whether the company holds goods, and how it values them. Any member may read it (it decides what the app shows). */
@@ -76,10 +83,12 @@ export async function getStockSettings(sql: Sql, actor: Actor) {
   return { ...c, valuationFixed: rows[0]!.moved, canChange: actor.can('settings', 'edit'), canAllowNegative: actor.isOwner && actor.can('settings', 'edit') };
 }
 
-export async function updateStockSettings(sql: Sql, deps: Deps, actor: Actor, input: { enabled?: unknown; valuation?: unknown; allowNegative?: unknown }) {
+export async function updateStockSettings(sql: Sql, deps: Deps, actor: Actor, input: { enabled?: unknown; valuation?: unknown; allowNegative?: unknown; invoiceSerials?: unknown; invoiceLocation?: unknown }) {
   assertCan(actor, 'settings', 'edit');
   const enabled = optionalBool(input?.enabled, 'We sell or hold goods');
   const allowNegative = optionalBool(input?.allowNegative, 'Allow stock below zero');
+  const invoiceSerials = optionalBool(input?.invoiceSerials, 'Print serial numbers on invoices');
+  const invoiceLocation = optionalBool(input?.invoiceLocation, 'Print where goods leave from on invoices');
   if (input?.valuation !== undefined && !(VALUATIONS as readonly unknown[]).includes(input.valuation)) {
     throw badRequest('INVALID_VALUATION', 'Value stock at weighted average cost or first in, first out');
   }
@@ -89,6 +98,8 @@ export async function updateStockSettings(sql: Sql, deps: Deps, actor: Actor, in
     enabled: enabled ?? before.enabled,
     valuation: (input?.valuation as Valuation | undefined) ?? before.valuation,
     allowNegative: allowNegative ?? before.allowNegative,
+    invoiceSerials: invoiceSerials ?? before.invoiceSerials,
+    invoiceLocation: invoiceLocation ?? before.invoiceLocation,
   };
   // "Stock below zero" takes away a control (an invoice refused when there isn't enough), so only the company's registered owner changes it.
   if (next.allowNegative !== before.allowNegative && !actor.isOwner) throw forbidden('Only the company owner can change whether stock may go below zero.');
@@ -105,10 +116,11 @@ export async function updateStockSettings(sql: Sql, deps: Deps, actor: Actor, in
     if (rows[0]!.ordered) throw conflict('ORDERS_OPEN', 'Some purchase orders are still open. Receive or cancel them before switching this off.');
   }
   await sql.query(
-    `insert into stock_settings (company_id, enabled, valuation, allow_negative, updated_by, updated_at) values ($1::uuid, $2, $3, $4, $5::uuid, now())
+    `insert into stock_settings (company_id, enabled, valuation, allow_negative, invoice_serials, invoice_location, updated_by, updated_at)
+     values ($1::uuid, $2, $3, $4, $6, $7, $5::uuid, now())
      on conflict (company_id) do update set enabled = excluded.enabled, valuation = excluded.valuation, allow_negative = excluded.allow_negative,
-       updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
-    [actor.companyId, next.enabled, next.valuation, next.allowNegative, actor.userId],
+       invoice_serials = excluded.invoice_serials, invoice_location = excluded.invoice_location, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+    [actor.companyId, next.enabled, next.valuation, next.allowNegative, actor.userId, next.invoiceSerials, next.invoiceLocation],
   );
   // The first time: somewhere to keep the goods.
   if (next.enabled) {
@@ -436,6 +448,8 @@ export async function createLocation(sql: Sql, deps: Deps, actor: Actor, input: 
 
 export async function updateLocation(sql: Sql, actor: Actor, id: string, input: { name?: unknown; kind?: unknown; active?: unknown }) {
   assertCan(actor, 'inventory', 'edit');
+  // An invoice being issued prints the place's name: a rename waits for it.
+  await lockCompany(sql, actor.companyId);
   if (!isUuid(id)) throw notFound('Location');
   const { rows } = await sql.query<LocationRow>(`select id, name, kind, is_default, active, 0 as items from stock_locations where id = $1::uuid for update`, [id]);
   const cur = rows[0];
@@ -657,7 +671,7 @@ export class StockRun {
     this.legs.push({ debit: o.debit, credit: item.inventoryAccount!, amount: r.cost, memo: o.memo ?? item.name });
     const each = allocate(r.cost, rows.map((x) => x.qty));
     rows.forEach((x, n) => this.add({ itemId: item.id, locationId: location.id, kind: o.kind, qty: -x.qty, value: -each[n]!, batch: x.batch, expiresOn: x.expiresOn, serial: x.serial }));
-    return { cost: r.cost };
+    return { cost: r.cost, serials: rows.flatMap((x) => (x.serial ? [x.serial] : [])) };
   }
 
   /** The same goods from one place to another: quantities only, no value moves. */
@@ -785,56 +799,94 @@ export async function openingStock(sql: Sql, deps: Deps, actor: Actor, input: { 
 
 // ---------------------------------------------------------------- sales
 
-interface SaleLine { description: string; quantity?: number; itemId?: string }
+interface SaleLine { description: string; quantity?: number; itemId?: string; locationId?: string; location?: string; serials?: string[]; detail?: string }
+
+/** What a document prints under a line of goods, as the company chose (stock settings). Nothing chosen: nothing printed. */
+export function goodsDetail(config: Pick<StockConfig, 'invoiceSerials' | 'invoiceLocation'>, goods: { serials?: string[]; location?: string }): string | undefined {
+  const parts: string[] = [];
+  if (config.invoiceSerials && goods.serials?.length) parts.push(`Serial number${goods.serials.length === 1 ? '' : 's'}: ${goods.serials.join(', ')}`);
+  if (config.invoiceLocation && goods.location) parts.push(`From ${goods.location}`);
+  return parts.length ? parts.join('\n') : undefined;
+}
 
 /**
  * Issuing an invoice takes its stocked items out of stock, at cost: Dr cost of sales, Cr inventory.
- * Lines without an item, and items that aren't stocked, move nothing. Call inside the invoice's own
- * transaction, with the company lock held.
+ * Each line says where its goods leave from (left out: the invoice's location, or the main one) and,
+ * for items kept by serial number, which ones (left out: the oldest there). Lines without an item, and
+ * items that aren't stocked, move nothing.
+ *
+ * Works out the movements and answers the lines as the invoice keeps them, with the place and the
+ * serial numbers on each. Nothing is written until `commit`, which goes after the invoice's own row.
+ * Call both inside the invoice's transaction, with the company lock held.
  */
-export async function issueStockForInvoice(sql: Sql, deps: Deps, actor: Actor, invoice: { id: string; number: string; date: string; lines: SaleLine[] }, locationId: unknown) {
-  if (!invoice.lines.some((l) => l.itemId)) return;
+export async function planStockForInvoice<L extends SaleLine>(
+  sql: Sql, deps: Deps, actor: Actor, number: string, lines: L[], input: { stockLocationId?: unknown; serials?: unknown }[], locationId: unknown,
+): Promise<{ lines: L[]; commit: (invoice: { id: string; date: string }) => Promise<void> }> {
+  const chosen = (i: number) => {
+    const g = input[i];
+    const place = g?.stockLocationId === undefined || g.stockLocationId === null || g.stockLocationId === '' ? null : g.stockLocationId;
+    const serials = g?.serials === undefined || g.serials === null || (Array.isArray(g.serials) && g.serials.length === 0) ? null : g.serials;
+    return { place, serials };
+  };
+  const nothing = { lines, commit: async () => undefined };
+  if (!lines.some((l, i) => l.itemId || chosen(i).serials)) return nothing;
   const config = await stockConfig(sql);
   const run = new StockRun(sql, deps, actor, config);
-  let location: { id: string; name: string } | null = null;
-  for (const [i, l] of invoice.lines.entries()) {
-    if (!l.itemId) continue;
-    const item = await itemById(sql, l.itemId);
-    if (!item) throw badRequest('INVALID_LINES', `Line ${i + 1}: that item is not in your list`);
-    if (item.kind !== 'stocked' || !config.enabled) continue;
+  let usual: { id: string; name: string } | null = null;
+  const kept: L[] = [];
+  for (const [i, l] of lines.entries()) {
+    const { place, serials } = chosen(i);
+    const item = l.itemId ? await itemById(sql, l.itemId) : null;
+    if (l.itemId && !item) throw badRequest('INVALID_LINES', `Line ${i + 1}: that item is not in your list`);
+    if (serials && !(config.enabled && item?.kind === 'stocked' && item.trackSerials)) {
+      throw badRequest('INVALID_SERIALS', `Line ${i + 1}: serial numbers go with an item kept in stock by serial number`);
+    }
+    if (!item || item.kind !== 'stocked' || !config.enabled) {
+      kept.push(l);
+      continue;
+    }
     const qty = toMilli(l.quantity);
     if (qty === null || qty <= 0) throw badRequest('INVALID_QUANTITY', `Line ${i + 1}: enter how many ${item.name} are being sold, with a price each`);
-    location ??= locationId === undefined || locationId === null ? await mainLocation(sql) : await openLocation(sql, locationId, 'Sold from');
-    await run.goodsOut(item, location, qty, { kind: 'sold', debit: item.costAccount!, memo: `${item.name} on ${invoice.number}` });
+    const from = place !== null
+      ? await openLocation(sql, place, `Line ${i + 1}, sold from`)
+      : (usual ??= locationId === undefined || locationId === null ? await mainLocation(sql) : await openLocation(sql, locationId, 'Sold from'));
+    const out = await run.goodsOut(item, from, qty, { kind: 'sold', debit: item.costAccount!, serials: serials ?? undefined, memo: `${item.name} on ${number}` });
+    const goods = { locationId: from.id, location: from.name, ...(out.serials.length ? { serials: out.serials } : {}) };
+    const detail = goodsDetail(config, goods);
+    kept.push({ ...l, ...goods, ...(detail ? { detail } : {}) });
   }
-  await run.commit({ sourceType: 'invoice', sourceId: invoice.id, date: invoice.date, memo: `Cost of goods on ${invoice.number}` });
+  return {
+    lines: kept,
+    commit: async (invoice) => {
+      await run.commit({ sourceType: 'invoice', sourceId: invoice.id, date: invoice.date, memo: `Cost of goods on ${number}` });
+    },
+  };
 }
 
 /**
  * Goods coming back on a credit note: back into stock at what they went out at (Dr inventory, Cr cost
  * of sales), to where they were sold from, in the batch or with the serial number they left with.
- * `returns` names invoice lines and quantities; never more than the invoice sold and has not had back.
+ * `returns` names invoice lines and quantities, and the serial numbers where the item is kept by them;
+ * never more than the invoice sold and has not had back. As with a sale, nothing is written until
+ * `commit`; `back` says which serial numbers come back on each invoice line, for the credit note.
  */
-export async function returnStockForCreditNote(
-  sql: Sql, deps: Deps, actor: Actor,
-  note: { id: string; number: string; date: string },
-  invoice: { id: string; number: string; lines: SaleLine[] },
-  returns: unknown,
-) {
-  if (returns === undefined || returns === null || (Array.isArray(returns) && returns.length === 0)) return;
-  const picks = lineList<{ line?: unknown; quantity?: unknown }>(returns);
+export async function planReturnForCreditNote(
+  sql: Sql, deps: Deps, actor: Actor, number: string, invoice: { id: string; number: string; lines: SaleLine[] }, returns: unknown,
+): Promise<{ config: StockConfig | null; back: Map<number, string[]>; commit: (note: { id: string; date: string }) => Promise<void> }> {
+  const back = new Map<number, string[]>();
+  if (returns === undefined || returns === null || (Array.isArray(returns) && returns.length === 0)) return { config: null, back, commit: async () => undefined };
+  const picks = lineList<{ line?: unknown; quantity?: unknown; serials?: unknown }>(returns);
   const config = await stockConfig(sql);
   if (!config.enabled) throw badRequest('STOCK_OFF', 'This company doesn’t keep stock, so nothing can be returned to it');
   const run = new StockRun(sql, deps, actor, config);
-  const wanted = new Map<string, number>();
-  for (const [i, p] of picks.entries()) {
-    const line = Number.isInteger(p.line) ? invoice.lines[p.line as number] : undefined;
-    if (!line?.itemId) throw badRequest('INVALID_RETURN', `Return ${i + 1} does not match a line with goods on ${invoice.number}`);
-    wanted.set(line.itemId, (wanted.get(line.itemId) ?? 0) + assertQty(p.quantity, `Return ${i + 1} quantity`));
-  }
-  for (const [itemId, qty] of wanted) {
+
+  // What this invoice took out, and what earlier credit notes brought back, by place, batch and serial.
+  interface Lot { location_id: string; batch: string | null; serial: string | null; expires_on: string | null; out: number; left: number; cost: number }
+  const items = new Map<string, { item: StockItem; lots: Lot[] }>();
+  const soldOf = async (itemId: string) => {
+    const known = items.get(itemId);
+    if (known) return known;
     const item = await stockedItem(sql, itemId, invoice.number);
-    // What this invoice took out, and what earlier credit notes brought back, by batch and serial.
     const { rows } = await sql.query<{ location_id: string; batch: string | null; serial: string | null; expires_on: string | null; out: string; back: string; cost: string }>(
       `select m.location_id, m.batch, m.serial, max(m.expires_on)::text as expires_on,
               (-sum(m.quantity) filter (where m.kind = 'sold'))::text as out,
@@ -849,38 +901,130 @@ export async function returnStockForCreditNote(
         order by min(m.created_at), m.batch, m.serial`,
       [itemId, invoice.id],
     );
-    const lots = rows.map((r) => ({ ...r, out: milliOf(r.out), left: milliOf(r.out) - milliOf(r.back), cost: Number(r.cost) }));
-    const canReturn = lots.reduce((t, l) => t + l.left, 0);
+    const sold = { item, lots: rows.map((r) => ({ ...r, out: milliOf(r.out), left: milliOf(r.out) - milliOf(r.back), cost: Number(r.cost) })) };
+    items.set(itemId, sold);
+    return sold;
+  };
+
+  for (const [i, p] of picks.entries()) {
+    const index = Number.isInteger(p.line) ? (p.line as number) : -1;
+    const line = invoice.lines[index];
+    if (!line?.itemId) throw badRequest('INVALID_RETURN', `Return ${i + 1} does not match a line with goods on ${invoice.number}`);
+    const qty = assertQty(p.quantity, `Return ${i + 1} quantity`);
+    const { item, lots } = await soldOf(line.itemId);
+    // The line's own goods: from its place, with its serial numbers. An invoice from before lines kept them has them all.
+    const mine = lots.filter((l) => l.left > 0 && (!line.locationId || l.location_id === line.locationId) && (!line.serials || (l.serial !== null && line.serials.includes(l.serial))));
+    const canReturn = mine.reduce((t, l) => t + l.left, 0);
     if (qty > canReturn) {
       throw badRequest('INVALID_RETURN', canReturn > 0
         ? `Only ${fromMilli(canReturn)} of ${item.name} can still come back on ${invoice.number}`
         : `${invoice.number} has no ${item.name} left to return`);
     }
+    let from = mine;
+    if (item.trackSerials) {
+      const named = p.serials === undefined || p.serials === null ? null : cleanSerials(p.serials, item.name);
+      if (named) {
+        if (qty !== named.length * 1000) throw badRequest('SERIALS_REQUIRED', `${item.name}: give one serial number for each unit coming back`);
+        const other = named.find((s) => !mine.some((l) => l.serial === s));
+        if (other) throw conflict('SERIAL_NOT_SOLD', `${item.name}: serial number ${other} is not one ${invoice.number} still has out`);
+        from = mine.filter((l) => named.includes(l.serial!));
+      } else if (qty !== canReturn) {
+        throw badRequest('SERIALS_REQUIRED', `${item.name}: say which serial numbers are coming back`);
+      }
+      back.set(index, [...(back.get(index) ?? []), ...from.map((l) => l.serial!)]);
+    } else if (p.serials !== undefined && p.serials !== null && !(Array.isArray(p.serials) && p.serials.length === 0)) {
+      throw badRequest('INVALID_SERIALS', `${item.name} is not kept by serial number`);
+    }
     let left = qty;
-    for (const lot of lots) {
-      if (left === 0 || lot.left <= 0) continue;
+    for (const lot of from) {
+      if (left === 0) break;
       const take = Math.min(left, lot.left);
       await run.goodsIn(item, lot.location_id, take, share(lot.cost, take, lot.out), {
         kind: 'returned', credit: item.costAccount!, batch: lot.batch, expiresOn: lot.expires_on, serials: lot.serial ? [lot.serial] : undefined,
-        memo: `${item.name} returned on ${note.number}`,
+        memo: `${item.name} returned on ${number}`,
       });
+      lot.left -= take;
       left -= take;
     }
   }
-  await run.commit({ sourceType: 'credit_note', sourceId: note.id, date: note.date, memo: `Goods returned on ${note.number}` });
+  return {
+    config,
+    back,
+    commit: async (note) => {
+      await run.commit({ sourceType: 'credit_note', sourceId: note.id, date: note.date, memo: `Goods returned on ${number}` });
+    },
+  };
 }
 
-/** What an invoice took out of stock, by item, and how much of it credit notes have brought back. Quantities only. */
+/**
+ * What an invoice took out of stock and how much of it credit notes have brought back: by item, by
+ * the place it left from, and by serial number. Quantities only.
+ */
 export async function goodsOnInvoice(sql: Sql, invoiceId: string) {
-  const { rows } = await sql.query<{ item_id: string; name: string; unit: string | null; sold: string; back: string }>(
-    `select m.item_id, i.name, i.unit, (-sum(m.quantity) filter (where m.kind = 'sold'))::text as sold, coalesce(sum(m.quantity) filter (where m.kind = 'returned'), 0)::text as back
-       from stock_movements m join catalogue_items i on i.id = m.item_id
+  const { rows } = await sql.query<{ item_id: string; name: string; unit: string | null; location_id: string; location: string; serial: string | null; sold: string; back: string }>(
+    `select m.item_id, i.name, i.unit, m.location_id, p.name as location, m.serial, (-sum(m.quantity) filter (where m.kind = 'sold'))::text as sold,
+            coalesce(sum(m.quantity) filter (where m.kind = 'returned'), 0)::text as back
+       from stock_movements m join catalogue_items i on i.id = m.item_id join stock_locations p on p.id = m.location_id
       where (m.source_type = 'invoice' and m.source_id = $1::uuid)
          or (m.source_type = 'credit_note' and m.source_id in (select c.id from credit_notes c where c.invoice_id = $1::uuid))
-      group by m.item_id, i.name, i.unit having sum(m.quantity) filter (where m.kind = 'sold') is not null order by i.name`,
+      group by m.item_id, i.name, i.unit, m.location_id, p.name, m.serial having sum(m.quantity) filter (where m.kind = 'sold') is not null
+      order by i.name, p.name, m.serial`,
     [invoiceId],
   );
-  return rows.map((r) => ({ itemId: r.item_id, name: r.name, unit: r.unit, sold: fromMilli(milliOf(r.sold)), returned: fromMilli(milliOf(r.back)) }));
+  interface Place { locationId: string; name: string; sold: number; returned: number; serials: { serial: string; returned: boolean }[] }
+  const items = new Map<string, { itemId: string; name: string; unit: string | null; sold: number; returned: number; places: Place[] }>();
+  for (const r of rows) {
+    const item = items.get(r.item_id) ?? { itemId: r.item_id, name: r.name, unit: r.unit, sold: 0, returned: 0, places: [] };
+    items.set(r.item_id, item);
+    let place = item.places.find((p) => p.locationId === r.location_id);
+    if (!place) item.places.push((place = { locationId: r.location_id, name: r.location, sold: 0, returned: 0, serials: [] }));
+    // Added up in thousandths and turned into units at the end, so 0.1 and 0.2 make 0.3.
+    item.sold += milliOf(r.sold);
+    item.returned += milliOf(r.back);
+    place.sold += milliOf(r.sold);
+    place.returned += milliOf(r.back);
+    if (r.serial) place.serials.push({ serial: r.serial, returned: milliOf(r.back) > 0 });
+  }
+  return [...items.values()].map((i) => ({
+    ...i, sold: fromMilli(i.sold), returned: fromMilli(i.returned),
+    places: i.places.map((p) => ({ ...p, sold: fromMilli(p.sold), returned: fromMilli(p.returned) })),
+  }));
+}
+
+/** The most serial numbers one place offers in the invoice editor. */
+const SERIALS_OFFERED = 500;
+
+/**
+ * For the invoice editor, for people who issue invoices: where one item can leave from, how many are
+ * there, and the serial numbers there if it is kept by them. Places and quantities; no costs or values.
+ */
+export async function goodsForInvoice(sql: Sql, actor: Actor, itemId: unknown) {
+  assertCan(actor, 'invoices', 'create');
+  const config = await stockConfig(sql);
+  const print = { serials: config.invoiceSerials, location: config.invoiceLocation };
+  const item = config.enabled ? await itemById(sql, itemId) : null;
+  if (!item || item.kind !== 'stocked') return { stocked: false, trackSerials: false, unit: null, places: [], print };
+  const { rows: places } = await sql.query<{ id: string; name: string; is_default: boolean; q: string }>(
+    `select l.id, l.name, l.is_default, coalesce((select sum(m.quantity) from stock_movements m where m.location_id = l.id and m.item_id = $1::uuid), 0)::text as q
+       from stock_locations l where l.active order by l.is_default desc, lower(l.name)`,
+    [item.id],
+  );
+  const { rows: serials } = item.trackSerials
+    ? await sql.query<{ location_id: string; serial: string }>(
+      `select location_id, serial from (
+         select m.location_id, m.serial, row_number() over (partition by m.location_id order by min(m.created_at), m.serial) as n
+           from stock_movements m where m.item_id = $1::uuid and m.serial is not null group by m.location_id, m.serial having sum(m.quantity) > 0) x
+        where n <= $2::int order by n`,
+      [item.id, SERIALS_OFFERED],
+    )
+    : { rows: [] };
+  return {
+    stocked: true, trackSerials: item.trackSerials, unit: item.unit,
+    places: places.map((p) => ({
+      id: p.id, name: p.name, main: p.is_default, onHand: fromMilli(milliOf(p.q)), serials: serials.filter((x) => x.location_id === p.id).map((x) => x.serial),
+    })),
+    print,
+  };
 }
 
 // ----------------------------------------------------- counts and adjustments
