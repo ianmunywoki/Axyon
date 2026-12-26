@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildMessage } from '../src/mail/layouts.js';
+import { conflictsOf } from '../src/services/permissions.js';
 import { asApp, makeKit, member, onboard, refusal, type Kit } from './gate2-kit.js';
 
 /**
@@ -95,6 +96,16 @@ beforeAll(async () => {
   await as(A.userId, (q) => q(`insert into portal_settings (company_id, is_on) values ($1, true)`, [A.companyId]));
 }, 180_000);
 afterAll(async () => { await kit?.close(); });
+
+describe('the roles that may', () => {
+  it('are the owner’s to make: letting clients in needs sight of clients, and shows as what it is', async () => {
+    const make = (grants: string[]) => A.c.post(`${A.base}/roles`, { name: `Portal keeper ${++n}`, grants });
+    expect((await make(['portal:view', 'portal:edit'])).body.error.message).toBe('A role that lets clients in must also be able to see clients');
+    expect((await make(['portal:edit', 'clients:view'])).body.error.message).toMatch(/Client portal must also be able to see it/);
+    expect((await make(['portal:view', 'portal:edit', 'clients:view'])).status).toBe(201);
+    expect(conflictsOf(['portal:edit', 'clients:edit']).map((c) => `${c.id} ${c.level}`)).toEqual(['change-and-invite watch', 'open-the-portal privileged']);
+  });
+});
 
 describe('turning the portal on', () => {
   it('starts with money alone, and is for portal:admin', async () => {

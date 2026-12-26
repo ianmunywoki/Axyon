@@ -3836,7 +3836,7 @@ Built meanwhile under AP-026, as Theo and Fable recommend.
 
 - **An UPDATE that reads its row must also pass the read policies on the new row.** So spending a link or ending a session can't use `where` on a column or `returning`: it changes the one row the policies leave open, and the row count is the answer.
 - **A wrong code** is counted by a trigger, which writes the old count plus one whatever is sent.
-- **The policy on sessions compares the row itself** and so shows a person only the session they are in. Listing their other sessions, or ending them, needs one more function that runs as the schema's owner. **There were to be six; a seventh needs Fable's reading (step 3).** Those functions are the only place where the owner's rights remain, and are named `for_portal_...`.
+- **The policy on sessions compares the row itself** and so shows a person only the session they are in. Listing their other sessions, or ending them, needs one more function that runs as the schema's owner. **There were to be six. Fable agreed to a seventh, for listing only and without arguments; the sixth will end the others (step 3).** Those functions are the only place where the owner's rights remain, and are named `for_portal_...`.
 - **The policies of quotes and of their timeline would call each other for ever.** So the reader can see the ids of timeline lines on the company's shared quotes. Ids only, and no function sends them.
 - **"Only the newest version of a file" can't be a policy**, since it would read its own table. It is held when staff mark a file as shared (step 8).
 - **The company rule on the portal's own tables is for `axyon_app` only.** The company isn't known until the session is found.
@@ -3970,3 +3970,70 @@ Fable read `6f71459`: one High, three Medium, six Low. Each one closed has a for
 - A long list of serial numbers on one line (some 300 or more) runs past the page on the printed invoice.
 - Quotes and repeating invoices don't choose places or serial numbers; the invoice made from them takes the oldest at the main location, and says so.
 - Correcting a fuel or trip entry, and a picker for the claim or voucher behind a fuel entry, as before.
+
+## 2026-12-26 · The client portal, step 2: the people, their access, and the guards
+
+The second of eight steps. Same migration, `portal_identity`. **The portal is still off, with no page, no route and no function a client could call.** It changes what staff can do in one way: a contact with portal access whose address changes loses that access. Nobody has access yet.
+
+### What was built
+
+- **Eight tables**: the company's switches, the people at a client, what each may see of which client, sessions, links, codes, requests for a link, and known browsers. Tokens are kept as hashes only.
+- **An area of its own in roles, Client portal.** View: Accountant, Billing and Support agent. Edit (letting people in) and admin (turning it on): the owner. Existing companies' standard roles get the same.
+- **What staff do** goes through guards in the database: let a contact in, choose what they see, switch them off, make an invitation. **What the worker does** goes through its own functions: take a request for a link, keep its hash, close it, sweep daily.
+- **Fable's F1, F2, F3, L1 and L2 of step 1 are closed**, below.
+
+### Decided while building
+
+- **A person at a client is a live contact at the address on file.** The address never changes on the person. Change it on the contact, or archive the contact, and the access ends in the same moment. Changing it back brings nothing back.
+- **The old address is told**, by a plain email without a link. The database writes it in nobody's name, so whoever made the change can't see it or call it off. The owner can. While the company's email is off, it is held.
+- **Nobody shows a client what their own role doesn't see.** Money needs sight of invoices, projects of projects, files of documents.
+- **Whoever gave a contact its address can't let it in for seven days**, unless they are the owner. Contacts now keep who gave the address and when, as signing (DOC-3) does. Addresses already on file have neither, so this rule doesn't reach them.
+- **Somebody who works here can't be let in as a client**, with "+tag" or without. Hired later, they get no more links.
+- **An invitation lasts 72 hours; one copied by staff 24, and only before the first sign-in.** Five an hour for one person, sixty a day for the company.
+- **Switched off is for good.** Coming back takes new access and a new invitation.
+- **Requests for a link are answered only by the worker.** One from an address without access is closed and its address emptied.
+- **Kept for a time**: requests 24 hours; links and codes 30 days; browsers 90 days after last use; a session's network address and browser 90 days.
+- **Left for later, on purpose**: the sign-in and invitation emails' own guards, and the portal's separate share of email, come with the emails (steps 3 to 5). Until then nothing sends either.
+
+### Fable's findings on step 1
+
+| Finding | Closed by |
+| --- | --- |
+| **F1** A wrong function could make a session for anybody | A policy for new sessions alone (`portal_made`). The person must be the one whose link was spent in this very transaction; or, when choosing another client, the one whose session is being left, with its proof and end copied. A new session is written under a setting of its own |
+| **F2** The check on the reader's functions could be passed | The source is read as it stands, comments included. Words that grant, change or run text are refused, and so is any setting but our own |
+| **F3** A trigger with the owner's rights acts on what a client's request writes | Such triggers are listed by table and name. Start-up refuses one it doesn't know. There are two, and both act only when staff switch something off |
+| **L1** Only the schema `public` was looked at | Start-up refuses either role the use of another |
+| **L2** The proof's database wasn't as production's | It takes the same rights away, and a temporary table is refused |
+
+Each has questions in the proof and its loosening in the list that start-up must notice.
+
+**L3, recorded.** If a route ever let a client's own SQL through, it could still hold the company's lock for ten seconds a statement, read how many rows each table has, and make large objects. None of it reads a row. From step 3 a test holds every route to one function with parameters.
+
+### Found while building
+
+- **A policy for a role also binds whoever holds that role's rights.** The schema's owner may become the reader. If it held the reader's rights all the time, its own functions would find no client and no company, and client links would open nothing. `bootstrap.sql` grants it without them. Now the migration refuses to run otherwise, and so does start-up. Our test databases had it the wrong way, which is how it showed.
+- **A spent link can be read again within its own transaction only**, so the new session can be checked against it.
+
+### Proved, and where
+
+| What | Where |
+| --- | --- |
+| The proof of the roles, now on the real tables (`portal-roles`) | PGlite 17.5; PostgreSQL 17.10, 64 of 64 |
+| Who may do what, every forgery, switching off, the worker (`portal-people`) | PGlite, on tables owned by an ordinary role, as in production |
+| Two at once: access, invitations, switching off, requests (`portal-people.race`) | PostgreSQL 16 and 17.10 |
+| Backup, restore, `portal-off.sql`, `portal-on.sql` | PostgreSQL 16 and 17.10, by hand |
+
+### Rolling back
+
+As step 1. The older version works on this schema once `portal-off.sql` has run. No row is lost.
+
+### Not verified
+
+- The restore rehearsal still doesn't run by itself (step 1).
+- The words "Client portal" in the role editor were not looked at in a browser.
+
+### Still to do
+
+- Fable's L4 to L6 before the first part goes to review, and L7 in step 7.
+- After a restore, sessions and access switched off since the backup come back. The restore steps must end every session and list that access. Before the portal is switched on.
+- Steps 3 to 8.
