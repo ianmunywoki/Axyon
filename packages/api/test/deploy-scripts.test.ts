@@ -41,7 +41,7 @@ case "$all" in
   *"exec -T postgres psql"*)
     case "$all" in
       *"coalesce((select max(name)"*) echo "8 0008_second_step_hardening.sql 41" ;;
-      *"from pg_roles"*) echo 9 ;;
+      *"from pg_roles"*) echo 10 ;;
       *"from pg_database"*) echo 0 ;;
       *"coalesce(max(name), 'none')"*) echo "8 0008_second_step_hardening.sql" ;;
       *"'axyon_owner'::regrole"*) echo "\${STUB_STRANGERS:-0}" ;;
